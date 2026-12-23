@@ -12,13 +12,44 @@ static void wake_up(power_t *p)
 {
     enter(p, POWER_AWAKE);
     p->idle_ms = 0;
-    p->brightness = POWER_BRIGHT;
+    p->brightness = p->bright;
     p->wake_wanted = false;
+}
+
+static int dim_of(const power_t *p) { return p->bright < POWER_DIM ? p->bright : POWER_DIM; }
+
+static void fade_out(power_t *p)
+{
+    p->fade_from = p->brightness;
+    enter(p, POWER_FADING);
+}
+
+void power_sleep_now(power_t *p)
+{
+    if (p->state == POWER_AWAKE || p->state == POWER_DIMMED) fade_out(p);
+    p->wake_wanted = false;
+}
+
+int power_face(power_t *p, uint32_t gap_ms, float z, int up_sign)
+{
+    const bool down = up_sign && z * (float)up_sign < -FACE_DOWN_G;
+    if (down) {
+        p->down_ms = add_ms(p->down_ms, gap_ms);
+        if (!p->face_down && p->down_ms >= FACE_DOWN_AFTER_MS) {
+            p->face_down = true;
+            return 1;
+        }
+        return 0;
+    }
+    p->down_ms = 0;
+    if (!p->face_down) return 0;
+    p->face_down = false;
+    return -1;
 }
 
 void power_init(power_t *p)
 {
-    *p = (power_t){ 0 };
+    *p = (power_t){ .bright = POWER_BRIGHT };
     wake_up(p);
 }
 
@@ -28,6 +59,7 @@ panel_cmd_t power_step(power_t *p, uint32_t gap_ms, bool activity)
 
     switch (p->state) {
     case POWER_AWAKE:
+        p->brightness = p->bright;
         p->idle_ms = activity ? 0 : add_ms(p->idle_ms, gap_ms);
         if (p->idle_ms >= POWER_DIM_AFTER_MS) enter(p, POWER_DIMMED);
         break;
@@ -37,9 +69,9 @@ panel_cmd_t power_step(power_t *p, uint32_t gap_ms, bool activity)
             wake_up(p);
             break;
         }
-        p->brightness = p->t_ms >= POWER_DIM_FADE_MS ? POWER_DIM
-                      : POWER_BRIGHT - (int)((POWER_BRIGHT - POWER_DIM) * p->t_ms / POWER_DIM_FADE_MS);
-        if (p->t_ms >= POWER_SLEEP_AFTER_MS) enter(p, POWER_FADING);
+        p->brightness = p->t_ms >= POWER_DIM_FADE_MS ? dim_of(p)
+                      : p->bright - (int)((p->bright - dim_of(p)) * (int)p->t_ms / POWER_DIM_FADE_MS);
+        if (p->t_ms >= POWER_SLEEP_AFTER_MS) fade_out(p);
         break;
 
     case POWER_FADING:
@@ -52,7 +84,7 @@ panel_cmd_t power_step(power_t *p, uint32_t gap_ms, bool activity)
             enter(p, POWER_ASLEEP);
             return PANEL_SLEEP;
         }
-        p->brightness = POWER_DIM - (int)(POWER_DIM * p->t_ms / POWER_OFF_FADE_MS);
+        p->brightness = p->fade_from - (int)(p->fade_from * (int)p->t_ms / POWER_OFF_FADE_MS);
         break;
 
     case POWER_ASLEEP:

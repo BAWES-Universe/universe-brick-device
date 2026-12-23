@@ -4,44 +4,15 @@
 #include <string.h>
 
 #include "brick_text.h"
+#include "render_int.h"
 
-#define TAU_F 6.2831853f
-
-enum { OP_RECT, OP_LINE, OP_ELLIPSE, OP_RING, OP_BRICK, OP_WALL, OP_CLOUD, OP_PILL, OP_TEXT, OP_WIPE };
 #define KEY_SKY SCENE_COUNT   /* the game's sky, after the scenes */
-
-static int q4(float v) { return (int)floorf(v * 4 + .5f); }
-
-static uint16_t rgb565(uint32_t c)
-{
-    /* to the nearest step: cutting the low bits off turns dark greys blue */
-    const uint32_t red = (((c >> 16) & 0xFF) * 31 + 127) / 255, green = (((c >> 8) & 0xFF) * 63 + 127) / 255,
-                   blue = ((c & 0xFF) * 31 + 127) / 255;
-    return (uint16_t)(red << 11 | green << 5 | blue);
-}
 
 static uint8_t alpha8(float a) { return (uint8_t)(a <= 0 ? 0 : a >= 1 ? 255 : a * 255 + .5f); }
 
-/* alpha in 0..255, worked out in 32 steps: green sits between red and blue so all three mix at once */
-static inline void blend(uint16_t *dst, uint16_t src, int alpha)
-{
-    const uint32_t a = (uint32_t)(alpha + 4) >> 3;
-    if (a >= 32) {
-        *dst = src;
-        return;
-    }
-    if (!a) return;
-    uint32_t d = (*dst | ((uint32_t)*dst << 16)) & 0x07E0F81Fu;
-    const uint32_t s = (src | ((uint32_t)src << 16)) & 0x07E0F81Fu;
-    d = (d + (((s - d) * a) >> 5)) & 0x07E0F81Fu;
-    *dst = (uint16_t)(d | (d >> 16));
-}
-
-static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-
 /* ---------------------------------------------------------------- building the list */
 
-static void add(render_t *r, render_op_t op, float x0, float y0, float x1, float y1)
+void render_add(render_t *r, render_op_t op, float x0, float y0, float x1, float y1)
 {
     int bx0 = (int)floorf(x0) - 1, by0 = (int)floorf(y0) - 1;
     int bx1 = (int)ceilf(x1) + 1, by1 = (int)ceilf(y1) + 1;
@@ -54,7 +25,7 @@ static void add(render_t *r, render_op_t op, float x0, float y0, float x1, float
     r->ops[r->cur][r->nops[r->cur]++] = op;
 }
 
-static render_op_t op_new(int type, uint32_t color, float alpha)
+render_op_t render_op_new(int type, uint32_t color, float alpha)
 {
     render_op_t op;
     memset(&op, 0, sizeof op);     /* padding too: ops are compared byte for byte */
@@ -64,35 +35,35 @@ static render_op_t op_new(int type, uint32_t color, float alpha)
     return op;
 }
 
-static void add_rect(render_t *r, float x, float y, float w, float h, uint32_t color, float alpha)
+void render_add_rect(render_t *r, float x, float y, float w, float h, uint32_t color, float alpha)
 {
-    render_op_t op = op_new(OP_RECT, color, alpha);
+    render_op_t op = render_op_new(OP_RECT, color, alpha);
     op.a = (int16_t)q4(x);
     op.b = (int16_t)q4(y);
     op.c = (int16_t)q4(w);
     op.d = (int16_t)q4(h);
-    add(r, op, x, y, x + w, y + h);
+    render_add(r, op, x, y, x + w, y + h);
 }
 
 /* a 2 px wide line with round ends */
 static void add_line(render_t *r, float x0, float y0, float x1, float y1, uint32_t color, float alpha)
 {
-    render_op_t op = op_new(OP_LINE, color, alpha);
+    render_op_t op = render_op_new(OP_LINE, color, alpha);
     op.a = (int16_t)q4(x0);
     op.b = (int16_t)q4(y0);
     op.c = (int16_t)q4(x1);
     op.d = (int16_t)q4(y1);
-    add(r, op, fminf(x0, x1) - 1, fminf(y0, y1) - 1, fmaxf(x0, x1) + 1, fmaxf(y0, y1) + 1);
+    render_add(r, op, fminf(x0, x1) - 1, fminf(y0, y1) - 1, fmaxf(x0, x1) + 1, fmaxf(y0, y1) + 1);
 }
 
-static void add_ellipse(render_t *r, int type, float cx, float cy, float rx, float ry, uint32_t color, float alpha)
+void render_add_ellipse(render_t *r, int type, float cx, float cy, float rx, float ry, uint32_t color, float alpha)
 {
-    render_op_t op = op_new(type, color, alpha);
+    render_op_t op = render_op_new(type, color, alpha);
     op.a = (int16_t)q4(cx);
     op.b = (int16_t)q4(cy);
     op.c = (int16_t)q4(rx);
     op.d = (int16_t)q4(ry);
-    add(r, op, cx - rx - 1, cy - ry - 1, cx + rx + 1, cy + ry + 1);
+    render_add(r, op, cx - rx - 1, cy - ry - 1, cx + rx + 1, cy + ry + 1);
 }
 
 /* Fades change in 16 steps, so a slowly twinkling star is not resent every single frame. */
@@ -104,14 +75,14 @@ static void add_scene_motion(render_t *r, const world_t *w)
     if (w->scene == SCENE_SUNSET) {
         for (int i = 0; i < 5; i++) {
             const float y = 292 + i * 5.0f, width = 20 + (float)((i * 37) % 50) + 10 * (float)sin(now * 1.3 + i);
-            add_rect(r, 330 - width / 2 + (float)sin(now + i) * 4, y, width, 3, 0xFFD68C, .34f - i * .018f);
+            render_add_rect(r, 330 - width / 2 + (float)sin(now + i) * 4, y, width, 3, 0xFFD68C, .34f - i * .018f);
         }
     } else if (w->scene == SCENE_NIGHT) {
         for (int i = 0; i < 46; i++) {
             const int x = (i * 97) % SCREEN_PX, y = (i * 53) % 270;
             const float a = .35f + .6f * fabsf((float)sin(now * .8 + i * 1.7));
             const float z = i % 7 ? 2.0f : 4.0f;
-            add_rect(r, x + w->tilt_x * 8 * (float)(i % 3), (float)y, z, z, 0xE6ECFF, steps(a));
+            render_add_rect(r, x + w->tilt_x * 8 * (float)(i % 3), (float)y, z, z, 0xE6ECFF, steps(a));
         }
         const float u = (float)(fmod(now, 7.0) / .8);
         if (u < 1) add_line(r, 90 + u * 180, 60 + u * 70, 60 + u * 180, 48 + u * 70, 0xFFFFFF, .8f);
@@ -123,14 +94,14 @@ static void add_scene_motion(render_t *r, const world_t *w)
         }
         for (int i = 0; i < 7; i++) {
             const float u = (float)fmod(now * 1.1 + i * .37, 1.0);
-            add_ellipse(r, OP_RING, (float)((i * 131 + 60) % 400 + 30), (float)(366 + (i * 29) % 70),
+            render_add_ellipse(r, OP_RING, (float)((i * 131 + 60) % 400 + 30), (float)(366 + (i * 29) % 70),
                         u * 26, u * 7, 0xBEE6F0, steps((1 - u) * .6f) * .5f);
         }
     }
 }
 
 /* a, b: where it stands. c, d: width and height in half pixels. e: turn in 1/128 radian. */
-static void add_brick(render_t *r, float fx, float fy, float px, float q, float lean_f, float rot,
+void render_add_brick(render_t *r, float fx, float fy, float px, float q, float lean_f, float rot,
                       brick_face_t face, int color, int dx, int dy)
 {
     const float x = floorf(fx + .5f), y = floorf(fy + .5f);
@@ -140,7 +111,7 @@ static void add_brick(render_t *r, float fx, float fy, float px, float q, float 
     const float height = floorf(size * (1 - q) * 2 + .5f) / 2;
     const float lean = floorf(lean_f * 384 + .5f) / 384;
 
-    render_op_t op = op_new(OP_BRICK, 0, 1);
+    render_op_t op = render_op_new(OP_BRICK, 0, 1);
     op.a = (int16_t)x;
     op.b = (int16_t)y;
     op.c = (int16_t)(width * 2);
@@ -164,18 +135,18 @@ static void add_brick(render_t *r, float fx, float fy, float px, float q, float 
         top = py - reach;
         bottom = py + reach;
     }
-    add(r, op, left, top, right, bottom);
+    render_add(r, op, left, top, right, bottom);
 }
 
 /* words or a digit, centred on x, with the middle of the line at y */
 static void add_text(render_t *r, brick_text_t id, int left, int y)
 {
     const brick_glyph_t *g = &BRICK_TEXT[id];
-    render_op_t op = op_new(OP_TEXT, 0xFFFFFF, 1);
+    render_op_t op = render_op_new(OP_TEXT, 0xFFFFFF, 1);
     op.a = (int16_t)(left + g->ox);
     op.b = (int16_t)(y + g->oy);
     op.face = (uint8_t)id;
-    add(r, op, op.a, op.b, (float)(op.a + g->w - 1), (float)(op.b + g->h - 1));
+    render_add(r, op, op.a, op.b, (float)(op.a + g->w - 1), (float)(op.b + g->h - 1));
 }
 
 static void add_words(render_t *r, brick_text_t id, int cx, int y)
@@ -186,35 +157,16 @@ static void add_words(render_t *r, brick_text_t id, int cx, int y)
 static void add_home(render_t *r, const world_t *w)
 {
     add_scene_motion(r, w);
-    add_ellipse(r, OP_ELLIPSE, w->pose.x, w->pose.y + 3, 74, 9, 0x000000, .35f);
-    add_brick(r, w->pose.x, w->pose.y, BRICK_PX, w->pose.q, w->pose.lean, 0,
+    render_add_ellipse(r, OP_ELLIPSE, w->pose.x, w->pose.y + 3, 74, 9, 0x000000, .35f);
+    render_add_brick(r, w->pose.x, w->pose.y, BRICK_PX, w->pose.q, w->pose.lean, 0,
               w->pose.face, w->color, w->pose.dx, w->pose.dy);
     if (w->dizzy > 0) {
         for (int i = 0; i < 5; i++) {
             const float a = (float)fmod(w->now * 5, (double)TAU_F) + i * TAU_F / 5;
-            add_ellipse(r, OP_ELLIPSE, w->pose.x + cosf(a) * 82, w->pose.y - 158 + sinf(a) * 16, 7, 7,
+            render_add_ellipse(r, OP_ELLIPSE, w->pose.x + cosf(a) * 82, w->pose.y - 158 + sinf(a) * 16, 7, 7,
                         i % 2 ? 0xFFDA6B : 0xFFFFFF, 1);
         }
     }
-}
-
-static void add_apps(render_t *r, const world_t *w)
-{
-    for (int i = 0; i < APP_COUNT; i++) {
-        float x, y;
-        world_app_spot(i, &x, &y);
-        float t = (float)((w->now - w->ring_at - i * .035) / .35);
-        t = t < 0 ? 0 : t > 1 ? 1 : t;
-        const float u = 1 - (1 - t) * (1 - t) * (1 - t);
-        if (u <= 0) continue;
-        const float s = (w->sel == i ? 1.2f : 1.0f) * u;
-        const float cx = SCREEN_C + (x - SCREEN_C) * u, cy = SCREEN_C + (y - SCREEN_C) * u;
-        add_ellipse(r, OP_ELLIPSE, cx, cy, 37 * s, 37 * s, 0x5BC2EF, 1);
-        add_brick(r, cx, cy + 20 * s, 1.35f * s, 0, 0, 0, FACE_OPEN, w->color, 0, 0);
-    }
-    add_ellipse(r, OP_ELLIPSE, SCREEN_C, SCREEN_C, 96, 96, w->sel == SEL_HOME ? 0x2A2A30 : 0x17171B, 1);
-    if (w->sel >= 0) add_words(r, TEXT_FLAPPY_BRICK, SCREEN_C, SCREEN_C);
-    else add_brick(r, SCREEN_C, SCREEN_C + 22, 3, 0, 0, 0, FACE_HAPPY, w->color, 0, 0);
 }
 
 static void add_flappy(render_t *r, const world_t *w)
@@ -223,23 +175,23 @@ static void add_flappy(render_t *r, const world_t *w)
     for (int i = 0; i < 3; i++) {
         double x = fmod(i * 210 - w->now * 18, 640.0);
         if (x < 0) x += 640;
-        render_op_t op = op_new(OP_CLOUD, 0xFFFFFF, .75f);
+        render_op_t op = render_op_new(OP_CLOUD, 0xFFFFFF, .75f);
         op.a = (int16_t)(floor((x - 80) / 2) * 2);     /* drifts two pixels at a time */
         op.b = (int16_t)(120 + i * 70);
-        add(r, op, (float)(op.a - 27), (float)(op.b - 43), (float)(op.a + 87), (float)(op.b + 27));
+        render_add(r, op, (float)(op.a - 27), (float)(op.b - 43), (float)(op.a + 87), (float)(op.b + 27));
     }
     for (int i = 0; i < WALLS; i++) {
         const int x = (int)floorf(f->wall[i].x + .5f), gap = (int)f->wall[i].gap;
         for (int half = 0; half < 2; half++) {
-            render_op_t op = op_new(OP_WALL, 0, 1);
+            render_op_t op = render_op_new(OP_WALL, 0, 1);
             op.a = (int16_t)x;
             op.b = (int16_t)(half ? gap + 86 : 0);
             op.c = (int16_t)(half ? SCREEN_PX : gap - 86);
-            add(r, op, (float)(x - 37), (float)op.b, (float)(x + 32), (float)(op.c - 1));
+            render_add(r, op, (float)(x - 37), (float)op.b, (float)(x + 32), (float)(op.c - 1));
         }
     }
     const float rot = fminf(.5f, fmaxf(-.35f, f->v / 1400));
-    add_brick(r, FLAPPY_X, f->y + 24, 2.3f, 0, 0, rot,
+    render_add_brick(r, FLAPPY_X, f->y + 24, 2.3f, 0, 0, rot,
               f->dead ? FACE_DIZZY : f->v < 0 ? FACE_HAPPY : FACE_OPEN, w->color, 2, 0);
 
     char digits[12];
@@ -255,35 +207,46 @@ static void add_flappy(render_t *r, const world_t *w)
     }
 
     if (!f->run || f->dead) {
-        render_op_t op = op_new(OP_PILL, 0x000000, 1);
-        add(r, op, SCREEN_C - 110, 392 - 29, SCREEN_C + 110, 392 + 29);
+        render_op_t op = render_op_new(OP_PILL, 0x000000, 1);
+        op.a = SCREEN_C;
+        op.b = 392;
+        op.c = 220;
+        op.d = 58;
+        render_add(r, op, SCREEN_C - 110, 392 - 29, SCREEN_C + 110, 392 + 29);
         add_words(r, f->dead ? TEXT_TRY_AGAIN : TEXT_TAP_TO_FLY, SCREEN_C, 393);
     }
 }
 
-static const uint32_t BIT_COLORS[6] = { 0xFC86AE, 0x7AEBCC, 0x80CDFF, 0xBC9AFA, 0xFFDA6B, 0xC9D2FF };
+static const uint32_t BIT_COLORS[7] = { 0xFC86AE, 0x7AEBCC, 0x80CDFF, 0xBC9AFA, 0xFFDA6B, 0xC9D2FF, 0xBDEAFF };
 
 static void build(render_t *r, const world_t *w)
 {
     r->nops[r->cur] = 0;
-    if (w->view == VIEW_HOME) add_home(r, w);
-    else if (w->view == VIEW_APPS) add_apps(r, w);
-    else add_flappy(r, w);
+    if (w->view == VIEW_HOME) {
+        add_home(r, w);
+        apps_build_status(r, w);
+    } else if (w->view == VIEW_APPS) {
+        apps_build_ring(r, w);
+    } else if (w->view == VIEW_FLAPPY) {
+        add_flappy(r, w);
+    } else {
+        apps_build(r, w);
+    }
 
     for (int i = 0; i < w->nbits; i++) {
         const brick_bit_t *p = &w->bits[i];
-        add_rect(r, p->x, p->y, p->size, p->size, BIT_COLORS[p->color], fminf(1, p->life * 3));
+        render_add_rect(r, p->x, p->y, p->size, p->size, BIT_COLORS[p->color], fminf(1, p->life * 3));
     }
 
     /* a new screen opens as a growing circle: a, b centre, c radius */
     const float u = (float)((w->now - w->wipe_at) / .3);
     if (u < 1) {
         const float e = u < 0 ? 0 : 1 - (1 - u) * (1 - u) * (1 - u);
-        render_op_t op = op_new(OP_WIPE, 0, 1);
+        render_op_t op = render_op_new(OP_WIPE, 0, 1);
         op.a = (int16_t)w->wipe_x;
         op.b = (int16_t)w->wipe_y;
         op.c = (int16_t)(20 + e * SCREEN_PX);
-        add(r, op, 0, 0, SCREEN_PX - 1, SCREEN_PX - 1);
+        render_add(r, op, 0, 0, SCREEN_PX - 1, SCREEN_PX - 1);
     }
 }
 
@@ -306,13 +269,14 @@ static void draw_line(uint16_t *fb, const render_op_t *op, rect_t c)
 {
     const float x0 = op->a / 4.0f, y0 = op->b / 4.0f, dx = op->c / 4.0f - x0, dy = op->d / 4.0f - y0;
     const float len2 = dx * dx + dy * dy, inv = len2 > 0 ? 1 / len2 : 0;
+    const float half = op->e ? op->e / 4.0f : 1, far = (half + .5f) * (half + .5f);
     for (int y = c.y0; y <= c.y1; y++) {
         for (int x = c.x0; x <= c.x1; x++) {
             const float px = x + .5f - x0, py = y + .5f - y0;
             const float t = clamp01((px * dx + py * dy) * inv);
             const float ex = px - t * dx, ey = py - t * dy, d2 = ex * ex + ey * ey;
-            if (d2 >= 2.25f) continue;          /* further than 1.5 px: untouched */
-            const float cover = clamp01(1.5f - sqrtf(d2));
+            if (d2 >= far) continue;
+            const float cover = clamp01(half + .5f - sqrtf(d2));
             blend(&fb[y * SCREEN_PX + x], op->rgb, (int)(op->alpha * cover));
         }
     }
@@ -457,17 +421,6 @@ static void draw_cloud(uint16_t *fb, const render_op_t *op, rect_t c)
             }
 }
 
-/* the black "Tap to fly" pill: 220 by 58, centred at 233, 392 */
-static void draw_pill(uint16_t *fb, const render_op_t *op, rect_t c)
-{
-    for (int y = c.y0; y <= c.y1; y++)
-        for (int x = c.x0; x <= c.x1; x++) {
-            const float px = x + .5f - SCREEN_C, ex = fmaxf(0, fabsf(px) - (110 - 29)), ey = y + .5f - 392;
-            const float cover = clamp01(29.5f - sqrtf(ex * ex + ey * ey));
-            if (cover > 0) blend(&fb[y * SCREEN_PX + x], op->rgb, (int)(op->alpha * cover));
-        }
-}
-
 static void draw_text(uint16_t *fb, const render_op_t *op, rect_t c)
 {
     const brick_glyph_t *g = &BRICK_TEXT[op->face];
@@ -491,6 +444,22 @@ static void draw_wipe(uint16_t *fb, const render_op_t *op, rect_t c)
     }
 }
 
+static void paint(const render_t *r, uint16_t *fb, const render_op_t *op, rect_t c)
+{
+    switch (op->type) {
+    case OP_RECT: draw_rect(fb, op, c); break;
+    case OP_LINE: draw_line(fb, op, c); break;
+    case OP_BRICK: draw_brick(fb, op, c); break;
+    case OP_WALL: draw_wall(fb, op, c); break;
+    case OP_CLOUD: draw_cloud(fb, op, c); break;
+    case OP_TEXT: draw_text(fb, op, c); break;
+    case OP_WIPE: draw_wipe(fb, op, c); break;
+    case OP_ELLIPSE:
+    case OP_RING: draw_ellipse(fb, op, c); break;
+    default: apps_paint(r, fb, op, c); break;
+    }
+}
+
 /* Puts the bare scene back in one rectangle and draws everything that reaches into it. */
 static void repaint(render_t *r, rect_t area)
 {
@@ -501,19 +470,22 @@ static void repaint(render_t *r, rect_t area)
     for (int i = 0; i < r->nops[r->cur]; i++) {
         const render_op_t *op = &r->ops[r->cur][i];
         rect_t c;
-        if (!meet(op->box, area, &c)) continue;
-        switch (op->type) {
-        case OP_RECT: draw_rect(r->fb, op, c); break;
-        case OP_LINE: draw_line(r->fb, op, c); break;
-        case OP_BRICK: draw_brick(r->fb, op, c); break;
-        case OP_WALL: draw_wall(r->fb, op, c); break;
-        case OP_CLOUD: draw_cloud(r->fb, op, c); break;
-        case OP_PILL: draw_pill(r->fb, op, c); break;
-        case OP_TEXT: draw_text(r->fb, op, c); break;
-        case OP_WIPE: draw_wipe(r->fb, op, c); break;
-        default: draw_ellipse(r->fb, op, c); break;
-        }
+        if (meet(op->box, area, &c)) paint(r, r->fb, op, c);
     }
+}
+
+/* An app's still picture: its colour or ink, then the things on it that never move. */
+static void app_background(render_t *r, const world_t *w, rect_t area)
+{
+    apps_load_bg(w, r->bg, area);
+    r->nops[r->cur] = 0;
+    apps_build_static(r, w);
+    for (int i = 0; i < r->nops[r->cur]; i++) {
+        const render_op_t *op = &r->ops[r->cur][i];
+        rect_t c;
+        if (meet(op->box, area, &c)) paint(r, r->bg, op, c);
+    }
+    r->nops[r->cur] = 0;
 }
 
 /* ---------------------------------------------------------------- what changed */
@@ -617,26 +589,52 @@ static void load_sky(uint16_t *dst)
     }
 }
 
-void render_frame(render_t *r, const world_t *w)
+void render_frame(render_t *r, world_t *w)
 {
-    const int prev = r->cur;
+    const bool app = w->view != VIEW_HOME && w->view != VIEW_APPS && w->view != VIEW_FLAPPY;
+    const int key = w->view == VIEW_HOME ? (int)w->scene : w->view == VIEW_APPS ? (int)SCENE_BLACK
+                  : w->view == VIEW_FLAPPY ? (int)KEY_SKY : apps_bg_key(w);
+    const rect_t all = { 0, 0, SCREEN_PX - 1, SCREEN_PX - 1 };
+    const bool fresh = r->bg_key != key;
+
+    r->ink = w->app.ink.px;
+    r->live_x = w->app.draw.bx;
+    r->live_y = w->app.draw.by;
+    r->live_w = w->app.draw.bw;
+    r->live_h = w->app.draw.bh;
+
+    /* new ink since the last frame goes into the still picture */
+    rect_t inked = { 0, 0, -1, -1 };
+    ink_t *ink = &w->app.ink;
+    if (w->view == VIEW_DRAW && !w->app.draw.live && ink->x0 <= ink->x1) {
+        inked = (rect_t){ ink->x0, ink->y0, ink->x1, ink->y1 };
+        ink->x0 = 1;
+        ink->x1 = 0;
+    }
+    /* before this frame's list is made: the still picture borrows the same list */
     r->cur = 1 - r->cur;
+    const int prev = 1 - r->cur;
+    if (fresh) {
+        r->bg_key = key;
+        if (app) app_background(r, w, all);
+        else if (key == KEY_SKY) load_sky(r->bg);
+        else r->load_scene((scene_t)key, r->bg);
+    } else if (inked.x0 <= inked.x1) {
+        app_background(r, w, inked);
+    }
     build(r, w);
 
-    const int key = w->view == VIEW_HOME ? (int)w->scene : w->view == VIEW_APPS ? (int)SCENE_BLACK : KEY_SKY;
-    if (r->bg_key != key) {
-        r->bg_key = key;
-        if (key == KEY_SKY) load_sky(r->bg);
-        else r->load_scene((scene_t)key, r->bg);
-        r->rects[0] = (rect_t){ 0, 0, SCREEN_PX - 1, SCREEN_PX - 1 };
+    if (fresh) {
+        r->rects[0] = all;
         r->nrects = 1;
-        repaint(r, r->rects[0]);
+        repaint(r, all);
         return;
     }
 
     /* anything that is new, gone or different dirties where it is or was */
     uint32_t tiles[TILES] = { 0 };
     bool kept[MAX_OPS] = { false };
+    if (inked.x0 <= inked.x1) mark(tiles, inked);
     for (int i = 0; i < r->nops[r->cur]; i++) {
         const render_op_t *op = &r->ops[r->cur][i];
         int j = 0;

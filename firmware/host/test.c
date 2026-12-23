@@ -6,6 +6,7 @@
 
 #include "motion.h"
 #include "pc.h"
+#include "sound.h"
 #include "screen.h"
 #include "world.h"
 
@@ -54,6 +55,7 @@ static double drag(world_t *w, float x0, float y0, float x1, float y1, float sec
     return t;
 }
 
+static void press(world_t *w, double *t, double held);
 static void test_returns_home(void)
 {
     for (int k = 0; k < 200; k++) {
@@ -188,7 +190,8 @@ static void test_gestures(void)
     world_touch_down(&w, 100, 100, 0);
     t = drag(&w, 100, 100, 110, 340, .2f, 0);
     world_touch_up(&w, t);
-    CHECK(w.view == VIEW_HOME && w.scene == SCENE_BLACK && w.color == 2, "swipe down did something");
+    CHECK(w.view == VIEW_CONTROLS && w.scene == SCENE_BLACK && w.color == 2, "swipe down did not open the controls");
+    world_go(&w, VIEW_HOME, SCREEN_C, SCREEN_C);
     world_touch_down(&w, 90, 380, 0);
     t = drag(&w, 90, 380, 100, 150, .2f, 0);
     world_touch_up(&w, t);
@@ -196,13 +199,21 @@ static void test_gestures(void)
 
     /* the ring: the app opens the game, the middle goes home */
     float x, y;
-    world_app_spot(0, &x, &y);
+    world_app_spot(VIEW_FLAPPY - VIEW_FIRST_APP, &x, &y);
     world_touch_down(&w, x, y, 1);
-    CHECK(w.sel == 0, "app not picked");
+    CHECK(w.sel == VIEW_FLAPPY - VIEW_FIRST_APP, "app not picked");
     world_touch_up(&w, 1.1);
     CHECK(w.view == VIEW_FLAPPY, "app did not open");
     world_shake(&w);
-    CHECK(w.view == VIEW_HOME && w.dizzy > 2, "shake did not go home dizzy");
+    CHECK(w.view == VIEW_FLAPPY, "a shake threw the game away");
+    double bt = 1.5;
+    world_button(&w, false, bt);
+    press(&w, &bt, .1);
+    press(&w, &bt, .1);
+    CHECK(w.view == VIEW_HOME, "button: game -> ring -> home");
+    world_shake(&w);
+    CHECK(w.view == VIEW_HOME && w.dizzy > 2, "shake at home did not make it dizzy");
+    w.dizzy = 0;
     world_touch_down(&w, 90, 380, 0);
     t = drag(&w, 90, 380, 100, 150, .2f, 0);
     world_touch_up(&w, t);
@@ -237,7 +248,7 @@ static void test_button(void)
     CHECK(w.view == VIEW_HOME, "a long press is not a short one");
     press(&w, &t, .1);
     float x, y;
-    world_app_spot(0, &x, &y);
+    world_app_spot(VIEW_FLAPPY - VIEW_FIRST_APP, &x, &y);
     world_touch_down(&w, x, y, t);
     world_touch_up(&w, t + .1);
     press(&w, &t, .1);
@@ -251,7 +262,7 @@ static void open_game(world_t *w, uint32_t s)
     world_button(w, false, t);
     press(w, &t, .1);
     float x, y;
-    world_app_spot(0, &x, &y);
+    world_app_spot(VIEW_FLAPPY - VIEW_FIRST_APP, &x, &y);
     world_touch_down(w, x, y, t);
     world_touch_up(w, t + .1);
 }
@@ -430,9 +441,15 @@ static void poke_about(world_t *w, double *t)
     } else if (r < .14f) world_set_tilt(w, frand(-1, 1), frand(-1, 1));
     else if (r < .16f && w->view == VIEW_HOME) w->color = (int)frand(0, BRICK_COLORS - .01f);
     else if (r < .17f && w->view == VIEW_HOME) w->scene = (scene_t)(int)frand(0, SCENE_COUNT - .01f);
-    else if (r < .19f && w->view == VIEW_APPS) { float x, y; world_app_spot(0, &x, &y); world_touch_down(w, x, y, *t); world_touch_up(w, *t + .05); }
+    else if (r < .19f && w->view == VIEW_APPS) { float x, y; world_app_spot(VIEW_FLAPPY - VIEW_FIRST_APP, &x, &y); world_touch_down(w, x, y, *t); world_touch_up(w, *t + .05); }
     if (w->p.on) world_touch_move(w, w->p.x + frand(-40, 40), w->p.y + frand(-40, 40), *t);
     if (w->view == VIEW_FLAPPY) autoplay(w);
+    /* now and then, straight to any screen, and the things only time or the board bring */
+    if (frand(0, 1) < .006f) world_go(w, (view_t)(int)frand(0, VIEW_COUNT - .01f), frand(20, 446), frand(20, 446));
+    if (frand(0, 1) < .003f) { if (music_playing()) music_pause(); else music_play((int)frand(0, 2.99f)); }
+    if (frand(0, 1) < .003f) w->app.ctl.battery = (int)frand(-1, 100.9f);
+    if (w->view == VIEW_BALANCE) world_set_level(w, frand(-.3f, .3f), frand(-.3f, .3f));
+    world_background(w, *t, .03f);
 }
 
 /* What is redrawn piece by piece must be exactly what drawing it all again would give. */
@@ -444,17 +461,21 @@ static void test_incremental_matches_full(void)
     render_init(&full, fb[1], bg[1], pc_load_scene);
     world_t w;
     world_init(&w, SCENE_SUNSET, 0, 99);
+    static uint8_t ink[INK_PX * INK_PX];
+    memset(ink, 0, sizeof ink);
+    world_set_ink(&w, ink);
     double t = 0;
     world_button(&w, false, t);
-    int bad = 0, seen[3] = { 0 }, most_rects = 0;
-    double area[3] = { 0 };
-    for (int i = 0; i < 12000; i++) {
+    int bad = 0, seen[VIEW_COUNT] = { 0 }, most_rects = 0, most_ops = 0;
+    double area[VIEW_COUNT] = { 0 };
+    for (int i = 0; i < 40000; i++) {
         poke_about(&w, &t);
         const float dt = frand(.012f, .05f);
         world_step(&w, dt);
         t += dt;
         render_frame(&part, &w);
         if (part.nrects > most_rects) most_rects = part.nrects;
+        if (part.nops[part.cur] > most_ops) most_ops = part.nops[part.cur];
         seen[w.view]++;
         for (int k = 0; k < part.nrects; k++)
             area[w.view] += (double)(part.rects[k].x1 - part.rects[k].x0 + 1) * (part.rects[k].y1 - part.rects[k].y0 + 1);
@@ -472,8 +493,10 @@ static void test_incremental_matches_full(void)
     }
     CHECK(!bad, "%d frames differ from a full redraw", bad);
     CHECK(most_rects <= MAX_RECTS, "too many rectangles %d", most_rects);
-    CHECK(seen[0] > 100 && seen[1] > 100 && seen[2] > 100, "views not all covered %d %d %d", seen[0], seen[1], seen[2]);
-    for (int v = 0; v < 3; v++)
+    for (int v = 0; v < VIEW_COUNT; v++) CHECK(seen[v] > 100, "view %d only seen for %d frames", v, seen[v]);
+    CHECK(most_ops < MAX_OPS, "the list of things to draw filled up: %d", most_ops);
+    printf("  most things drawn at once: %d\n", most_ops);
+    for (int v = 0; v < VIEW_COUNT; v++)
         printf("  view %d: %d frames, on average %.0f%% of the screen redrawn\n", v, seen[v],
                100 * area[v] / seen[v] / (SCREEN_PX * SCREEN_PX));
 }
@@ -547,8 +570,8 @@ static void test_on_lvgl(void)
     pc_run(500);
     CHECK(!memcmp(pc_panel, fb, sizeof fb), "glass differs on the ring");
 
-    pc_finger(233, 65, true);    pc_run(80);
-    pc_finger(233, 65, false);   pc_run(600);
+    pc_finger(65, 233, true);    pc_run(80);
+    pc_finger(65, 233, false);   pc_run(600);
     CHECK(w.view == VIEW_FLAPPY, "tapping the app did not open it");
     pc_finger(233, 300, true);   pc_run(60);
     pc_finger(233, 300, false);
@@ -964,7 +987,7 @@ static void test_power_on_lvgl(void)
     /* a game left alone: the round ends by itself and the screen sleeps */
     power_up(34);
     board.in.button = true; pc_run(100); board.in.button = false; pc_run(600);
-    pc_finger(233, 65, true); pc_run(80); pc_finger(233, 65, false); pc_run(600);
+    pc_finger(65, 233, true); pc_run(80); pc_finger(65, 233, false); pc_run(600);
     pc_finger(233, 300, true); pc_run(60); pc_finger(233, 300, false); pc_run(100);
     CHECK(pw.view == VIEW_FLAPPY && pw.game.run, "setup game");
     pc_run(5000);
@@ -975,7 +998,7 @@ static void test_power_on_lvgl(void)
     /* a game being played stays awake */
     power_up(35);
     board.in.button = true; pc_run(100); board.in.button = false; pc_run(600);
-    pc_finger(233, 65, true); pc_run(80); pc_finger(233, 65, false); pc_run(600);
+    pc_finger(65, 233, true); pc_run(80); pc_finger(65, 233, false); pc_run(600);
     for (int i = 0; i < 100; i++) { pc_finger(233, 300, true); pc_run(60); pc_finger(233, 300, false); pc_run(390); }
     CHECK(ps.power.state == POWER_AWAKE && pw.view == VIEW_FLAPPY && board.sleeps == 0, "dimmed during play");
 
@@ -1009,6 +1032,83 @@ static void test_power_on_lvgl(void)
     ps.timer = NULL;
 }
 
+#include "test_apps.inc"
+
+/* the apps through the board's own screen loop */
+static void test_apps_on_lvgl(void)
+{
+    /* every app on the pretend glass: what is sent is the picture */
+    power_up(41);
+    static uint8_t ink[INK_PX * INK_PX];
+    memset(ink, 0, sizeof ink);
+    world_set_ink(&pw, ink);
+    for (int v = VIEW_APPS; v < VIEW_COUNT; v++) {
+        world_go(&pw, (view_t)v, SCREEN_C, SCREEN_C);
+        pc_run(900);
+        CHECK(glass_matches(), "glass differs in view %d", v);
+    }
+    world_go(&pw, VIEW_DRAW, SCREEN_C, SCREEN_C);
+    pc_run(400);
+    pc_finger(100, 250, true);  pc_run(40);
+    pc_finger(360, 290, true);  pc_run(40);
+    pc_finger(360, 290, false); pc_run(100);
+    CHECK(glass_matches() && ink[270 * INK_PX + 230], "a stroke did not reach the glass");
+
+    /* the timer ends while the screen sleeps: it lights up on the timer */
+    power_up(42);
+    pw.app.focus.left = pw.app.focus.total = 60;
+    pw.app.focus.run = true;
+    pw.app.focus.end_at = pc_clock() / 1000.0 + 60;
+    world_go(&pw, VIEW_FOCUS, SCREEN_C, SCREEN_C);
+    pc_run(45000);
+    CHECK(ps.power.state == POWER_ASLEEP && pw.app.focus.run, "asleep with the timer running");
+    pc_run(17000);
+    CHECK(!pw.app.focus.run && pw.view == VIEW_FOCUS, "the timer did not wake it (view %d)", pw.view);
+    check_woke("timer");
+
+    /* turned on its face: sleeps at once; a knock does not wake it; turned back: wakes */
+    power_up(43);
+    board.in.face_z = 1;
+    for (int i = 0; i < 2; i++) {
+        pc_finger(30, 233, true); pc_run(60); pc_finger(30, 233, false); pc_run(100);
+        CHECK(pw.app.ctl.up_votes == i + 1, "touch %d: %d votes", i, pw.app.ctl.up_votes);
+    }
+    /* one touch from underneath does not turn it round */
+    board.in.face_z = -1;
+    pc_finger(30, 233, true); pc_run(60); pc_finger(30, 233, false); pc_run(100);
+    board.in.face_z = 1;
+    pc_finger(30, 233, true); pc_run(60); pc_finger(30, 233, false); pc_run(100);
+    board.in.face_z = -1;
+    pc_run(2000);
+    CHECK(ps.power.state == POWER_ASLEEP && board.light == 0, "face down: %s", power_name(&ps.power));
+    board.in.moved = true;
+    pc_run(500);
+    CHECK(ps.power.state == POWER_ASLEEP, "a knock on the table woke it");
+    board.in.face_z = 1;
+    pc_run(800);
+    check_woke("turned back");
+
+    /* the chosen light, and the battery */
+    power_up(44);
+    pw.app.ctl.bright = 40;
+    board.in.battery = 57;
+    board.in.has_battery = true;
+    pc_run(200);
+    CHECK(board.light == 40 && pw.app.ctl.battery == 57, "light %d battery %d", board.light, pw.app.ctl.battery);
+
+    /* a ball rolling in Balance holds the screen on */
+    power_up(45);
+    world_go(&pw, VIEW_BALANCE, SCREEN_C, SCREEN_C);
+    for (int i = 0; i < 40; i++) {
+        board.in.level_x = i % 2 ? .4f : -.4f;
+        pc_run(1000);
+    }
+    CHECK(ps.power.state == POWER_AWAKE, "dimmed while the ball was rolling");
+    board.in.level_x = 0;
+    pc_run(45000);
+    CHECK(ps.power.state == POWER_ASLEEP, "a resting ball kept it awake (%s)", power_name(&ps.power));
+}
+
 int main(void)
 {
     test_returns_home();
@@ -1018,11 +1118,19 @@ int main(void)
     test_button();
     test_game();
     test_motion();
+    test_ring();
+    test_calc();
+    test_focus();
+    test_balance();
+    test_draw();
+    test_bubbles_pet_controls();
+    test_face_and_light();
     test_incremental_matches_full();
     test_on_lvgl();
     test_power_rules();
     test_movement();
     test_power_on_lvgl();   /* after test_on_lvgl, which starts the pretend screen */
+    test_apps_on_lvgl();
     printf("redraw in ordinary use:\n");
     report_redraw();
     printf("%d checks, %d failed\n", checks, failures);

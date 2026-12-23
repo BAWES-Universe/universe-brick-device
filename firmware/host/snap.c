@@ -5,13 +5,15 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "pc.h"
+#include "sound.h"
 #include "world.h"
 
 static const char *out_dir;
 
-static void save(const char *name, const world_t *w)
+static void save(const char *name, world_t *w)
 {
     static uint16_t fb[SCREEN_PX * SCREEN_PX], bg[SCREEN_PX * SCREEN_PX];
     static render_t r;
@@ -153,5 +155,79 @@ int main(int argc, char **argv)
     w.bits[0] = (brick_bit_t){ 291, 170, 0, 0, 1, 8, 5 };
     w.bits[1] = (brick_bit_t){ 300, 112, 0, 0, 1, 8, 5 };
     pose("19_dozing", w);
+
+    static uint8_t ink[INK_PX * INK_PX];
+    w = at(SCENE_SUNSET, 1.0);
+    world_go(&w, VIEW_BALANCE, 233, 233);
+    w.wipe_at = -9;
+    w.app.bal = (balance_t){ .x = 70, .y = -52, .won_ago = 99, .deg = 4, .best = 2.4f, .ntrail = 16 };
+    for (int i = 0; i < 16; i++) {
+        w.app.bal.trail[i].x = 70 - (15 - i) * 5.0f;
+        w.app.bal.trail[i].y = -52 + (15 - i) * 2.0f;
+    }
+    save("20_balance", &w);
+
+    w = at(SCENE_SUNSET, 1.0);
+    world_set_ink(&w, ink);
+    world_go(&w, VIEW_DRAW, 233, 233);
+    w.wipe_at = -9;
+    save("21_draw", &w);
+
+    w.app.draw = (draw_t){ .color = 3, .any = true, .live = true, .woke = 0 };
+    w.app.draw.bx = 140, w.app.draw.by = 101, w.app.draw.bw = 188, w.app.draw.bh = 218;
+    w.now = 4.0;
+    w.wipe_at = -9;
+    save("22_draw_awake", &w);
+
+    w = at(SCENE_SUNSET, 2.0);
+    world_go(&w, VIEW_MUSIC, 233, 233);
+    w.wipe_at = -9;
+    static int16_t heard[2205];
+    music_play(0);
+    sound_render(heard, 2205, 22050);
+    save("23_music_playing", &w);
+    music_pause();
+    save("24_music_paused", &w);
+
+    w = at(SCENE_SUNSET, 1.0);
+    world_go(&w, VIEW_CALC, 233, 233);
+    w.wipe_at = -9;
+    w.app.calc.op = CALC_MUL;
+    strcpy(w.app.calc.s, "1234.5");
+    save("25_calculator", &w);
+
+    w = at(SCENE_SUNSET, 1.0);
+    world_go(&w, VIEW_FOCUS, 233, 233);
+    w.wipe_at = -9;
+    save("26_focus_ready", &w);
+    w.app.focus.run = true;
+    w.app.focus.left = 1122;
+    save("27_focus_running", &w);
+
+    w = at(SCENE_SUNSET, 1.0);
+    world_go(&w, VIEW_PET, 233, 233);
+    w.wipe_at = -9;
+    save("28_pet", &w);
+
+    w = at(SCENE_SUNSET, 1.0);
+    world_go(&w, VIEW_BUBBLES, 233, 233);
+    w.wipe_at = -9;
+    w.nbits = 0;
+    for (int i = 0; i < 6; i++) w.app.bubbles.b[i * 5 + 2].gone = true, w.app.bubbles.b[i * 5 + 2].popped = 5;
+    save("29_bubbles", &w);
+
+    w = at(SCENE_SUNSET, 1.0);
+    world_go(&w, VIEW_CONTROLS, 233, 20);
+    w.wipe_at = -9;
+    w.app.ctl.battery = 82;
+    save("30_controls", &w);
+
+    /* the timer and the music showing round the rim at home */
+    w = at(SCENE_NIGHT, 2.0);
+    w.app.focus.run = true;
+    w.app.focus.left = 900;
+    music_play(1);
+    pose("31_home_timer_and_music", w);
+    music_pause();
     return 0;
 }

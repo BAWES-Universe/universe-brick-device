@@ -20,6 +20,10 @@ typedef struct {
     bool moved;             /* true if it moved since the last frame */
     bool button;            /* the side button is down */
     double seconds;         /* a steady clock, for telling a short press from a long one */
+    float level_x, level_y; /* true tilt from level, -1..1 */
+    float face_z;           /* gravity across the screen, in g */
+    int battery;            /* percent, -1 if it cannot be read; only when has_battery */
+    bool has_battery;
 } screen_in_t;
 
 /* What the board does for the screen. Called from the LVGL task only. */
@@ -39,6 +43,7 @@ typedef struct {
     power_t power;
     int lit;                /* the brightness last sent */
     bool finger_down, touched;      /* touched: a finger arrived or moved since the last frame */
+    bool pressed;                   /* a finger arrived since the last frame */
     int finger_x, finger_y;         /* where it last moved to */
     uint32_t finger_still_ms;
     bool touch_swallowed;           /* this finger only woke it */

@@ -37,6 +37,9 @@ bool motion_feed(motion_t *m, float ax, float ay, float az, float dt)
     (void)dz;
     m->tilt_x = clamp1(TILT_SCREEN_X(dx, dy, dz) / TILT_FULL_G);
     m->tilt_y = clamp1(TILT_SCREEN_Y(dx, dy, dz) / TILT_FULL_G);
+    m->level_x = clamp1(TILT_SCREEN_X(m->fx, m->fy, m->fz) / TILT_FULL_G);
+    m->level_y = clamp1(TILT_SCREEN_Y(m->fx, m->fy, m->fz) / TILT_FULL_G);
+    m->face_z = m->fz;
 
     /* Movement: the reading has to sit away from where it was, on one side, for a moment.
        Vibration goes both ways and averages out; a hand picking it up does not. */

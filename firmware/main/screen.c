@@ -1,3 +1,5 @@
+#include <math.h>
+
 #include "screen.h"
 
 static void finger(lv_event_t *e)
@@ -21,6 +23,7 @@ static void finger(lv_event_t *e)
         s->finger_x = p.x;
         s->finger_y = p.y;
         s->finger_still_ms = 0;
+        s->pressed = true;
         /* a finger on a sleeping or dimmed Brick only wakes it */
         s->touch_swallowed = !power_is_awake(&s->power);
         if (!s->touch_swallowed) world_touch_down(s->world, (float)p.x, (float)p.y, t);
@@ -78,13 +81,30 @@ static void frame(lv_timer_t *timer)
     const power_state_t was = s->power.state;
     if (s->finger_down && s->finger_still_ms < FINGER_STILL_MS) s->finger_still_ms += gap;
     const bool resting = s->finger_down && s->finger_still_ms < FINGER_STILL_MS;
-    const bool activity = resting || s->touched || in.button || in.moved || in.shaken;
+    /* A finger on a screen lying nearly flat says which way is up. Each such touch is one vote,
+       so one made lying in bed, looking up at it, does not turn the answer round. */
+    int *votes = &s->world->app.ctl.up_votes;
+    if (s->pressed && fabsf(in.face_z) > FACE_DOWN_G) {
+        *votes += in.face_z > 0 ? 1 : -1;
+        *votes = LV_CLAMP(-FACE_VOTES_MAX, *votes, FACE_VOTES_MAX);
+    }
+    s->pressed = false;
+    const int up_sign = *votes >= FACE_VOTES_NEEDED ? 1 : *votes <= -FACE_VOTES_NEEDED ? -1 : 0;
+    if (in.has_battery) s->world->app.ctl.battery = in.battery;
+    const bool alarm = world_background(s->world, in.seconds, (float)gap / 1000.0f);
+    const int turned = power_face(&s->power, gap, in.face_z, up_sign);
+    /* lying on its face, a knock on the table is not a reason to light up */
+    const bool stirred = (in.moved || in.shaken) && !s->power.face_down;
+    const bool activity = resting || s->touched || in.button || stirred || alarm || turned < 0
+                          || (was == POWER_AWAKE && world_busy(s->world));
     s->touched = false;
+    s->power.bright = s->world->app.ctl.bright;
     if (in.button && was != POWER_AWAKE) s->button_swallowed = true;
 
-    const panel_cmd_t cmd = power_step(&s->power, gap, activity);
+    if (turned > 0) power_sleep_now(&s->power);
+    const panel_cmd_t cmd = power_step(&s->power, gap, activity && turned <= 0);
 
-    if (was == POWER_AWAKE && s->power.state == POWER_DIMMED) world_doze(s->world);
+    if (was == POWER_AWAKE && s->power.state != POWER_AWAKE) world_doze(s->world);
     if (was != POWER_AWAKE && s->power.state == POWER_AWAKE) world_wake(s->world);
     /* the light is zero before the screen goes off, and again before it comes back on */
     if (cmd == PANEL_SLEEP) light(s, 0);
@@ -98,6 +118,7 @@ static void frame(lv_timer_t *timer)
 
     if (power_draws(&s->power)) {
         world_set_tilt(s->world, in.tilt_x, in.tilt_y);
+        world_set_level(s->world, in.level_x, in.level_y);
         if (in.shaken && was == POWER_AWAKE) world_shake(s->world);
         world_button(s->world, in.button && !s->button_swallowed, in.seconds);
         if (cmd == PANEL_ON) {

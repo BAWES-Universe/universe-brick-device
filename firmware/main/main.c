@@ -9,6 +9,7 @@
 #include "bsp/display.h"
 #include "bsp/touch.h"
 #include "driver/gpio.h"
+#include "driver/i2c_master.h"
 #include "esp_heap_caps.h"
 #include "esp_lcd_panel_commands.h"
 #include "esp_lcd_panel_io.h"
@@ -22,6 +23,7 @@
 #include "nvs_flash.h"
 #include "qmi8658.h"
 
+#include "audio.h"
 #include "motion.h"
 #include "power.h"
 #include "render.h"
@@ -59,6 +61,7 @@ static void load_scene(scene_t scene, uint16_t *dst)
 
 static _Atomic int s_tilt_x, s_tilt_y;     /* thousandths */
 static atomic_bool s_shaken, s_moved;
+static _Atomic int s_level_x, s_level_y, s_face_z;      /* thousandths */
 static atomic_bool s_asleep;               /* the screen is off: read the sensor less often */
 
 /* Runs on its own, so a missing or stuck sensor never holds up the screen. */
@@ -93,6 +96,9 @@ static void motion_task(void *arg)
                 ESP_LOGW(TAG, "Motion sensor stopped answering");
                 s_tilt_x = 0;
                 s_tilt_y = 0;
+                s_level_x = 0;
+                s_level_y = 0;
+                s_face_z = 0;
             }
             if (failures >= 100) vTaskDelay(pdMS_TO_TICKS(500));
             continue;
@@ -105,10 +111,14 @@ static void motion_task(void *arg)
         if (motion.moving) s_moved = true;
         s_tilt_x = (int)(motion.tilt_x * 1000);
         s_tilt_y = (int)(motion.tilt_y * 1000);
+        s_level_x = (int)(motion.level_x * 1000);
+        s_level_y = (int)(motion.level_y * 1000);
+        s_face_z = (int)(motion.face_z * 1000);
     }
 }
 
 static atomic_uint s_stack_spare;          /* of the task that draws */
+static atomic_int s_battery = -1;
 
 static void read_inputs(screen_in_t *in)
 {
@@ -119,6 +129,47 @@ static void read_inputs(screen_in_t *in)
     in->moved = atomic_exchange(&s_moved, false);
     in->button = gpio_get_level(SIDE_BUTTON) == 0;
     in->seconds = (double)esp_timer_get_time() / 1e6;
+    in->level_x = (float)s_level_x / 1000;
+    in->level_y = (float)s_level_y / 1000;
+    in->face_z = (float)s_face_z / 1000;
+    in->battery = s_battery;
+    in->has_battery = true;
+}
+
+/* ------------------------------------------------------------ battery, read only */
+
+#define AXP2101_ADDRESS 0x34
+#define AXP2101_STATUS1 0x00        /* bit 3: a battery is connected */
+#define AXP2101_PERCENT 0xA4        /* the chip's own fuel gauge */
+
+static i2c_master_dev_handle_t s_axp;
+
+/* Sends which register it wants and reads one byte back. No register is ever written. */
+static bool axp_read(uint8_t reg, uint8_t *value)
+{
+    return i2c_master_transmit_receive(s_axp, &reg, 1, value, 1, 100) == ESP_OK;
+}
+
+static void battery_start(void)
+{
+    const i2c_device_config_t cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = AXP2101_ADDRESS,
+        .scl_speed_hz = 100000,
+    };
+    if (i2c_master_bus_add_device(bsp_i2c_get_handle(), &cfg, &s_axp) != ESP_OK) {
+        ESP_LOGW(TAG, "Battery level not available");
+        s_axp = NULL;
+    }
+}
+
+static void battery_look(void)
+{
+    uint8_t status, percent;
+    if (!s_axp) return;
+    const bool ok = axp_read(AXP2101_STATUS1, &status) && (status & 0x08)
+                    && axp_read(AXP2101_PERCENT, &percent) && percent <= 100;
+    s_battery = ok ? percent : -1;
 }
 
 /* ------------------------------------------------------------ the screen chip */
@@ -218,6 +269,48 @@ static void settings_save(uint8_t scene, uint8_t color)
     }
 }
 
+/* the apps: best time, pet, controls, track, and which way is up */
+static kept_t s_kept;
+
+static void kept_load(world_t *w)
+{
+    size_t size = sizeof s_kept;
+    if (!s_nvs_ok || nvs_get_blob(s_nvs, "apps", &s_kept, &size) != ESP_OK || size != sizeof s_kept)
+        memset(&s_kept, 0, sizeof s_kept);
+    else world_restore(w, &s_kept);
+}
+
+static bool kept_save(const kept_t *k)
+{
+    if (!s_nvs_ok) return false;
+    if (nvs_set_blob(s_nvs, "apps", k, sizeof *k) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) {
+        ESP_LOGW(TAG, "Could not save the apps' settings");
+        return false;
+    }
+    s_kept = *k;
+    return true;
+}
+
+/* The drawing, packed. A very busy one does not fit, and then only lasts until the power goes. */
+#define INK_SAVED_MAX 16000
+
+static void ink_load(uint8_t *ink)
+{
+    size_t size = INK_SAVED_MAX;
+    uint8_t *packed = heap_caps_malloc(INK_SAVED_MAX, MALLOC_CAP_SPIRAM);
+    if (packed && s_nvs_ok && nvs_get_blob(s_nvs, "ink", packed, &size) == ESP_OK) ink_unpack(packed, size, ink);
+    free(packed);
+}
+
+static void ink_save(const uint8_t *packed, size_t size)
+{
+    if (!s_nvs_ok) return;
+    esp_err_t err = size ? nvs_set_blob(s_nvs, "ink", packed, size) : nvs_erase_key(s_nvs, "ink");
+    if (err == ESP_ERR_NVS_NOT_FOUND && !size) err = ESP_OK;
+    if (err == ESP_OK) err = nvs_commit(s_nvs);
+    if (err != ESP_OK) ESP_LOGW(TAG, "Could not save the drawing: %s", esp_err_to_name(err));
+}
+
 /* ------------------------------------------------------------ screen and touch */
 
 /* The panel only takes windows that start on an even pixel and end on an odd one. */
@@ -312,13 +405,23 @@ void app_main(void)
 
     world_init(&world, (scene_t)s_saved_scene, s_saved_color, esp_random());
     world.game.best = (int)s_saved_best;
+    kept_load(&world);
+    /* without this memory, Draw opens but holds nothing */
+    uint8_t *ink = heap_caps_calloc(INK_PX, INK_PX, MALLOC_CAP_SPIRAM);
+    uint8_t *ink_packed = heap_caps_malloc(INK_SAVED_MAX, MALLOC_CAP_SPIRAM);
+    if (ink) ink_load(ink);
+    else ESP_LOGE(TAG, "Not enough memory for drawing");
+    world_set_ink(&world, ink);
     render_init(&render, fb, bg, load_scene);
     button_start();
+    battery_start();
+    battery_look();
 
     while (bsp_display_lock(100) != ESP_OK) { }   /* the screen task may be drawing */
     static const screen_board_t board = { .input = read_inputs, .brightness = set_light, .panel = panel_command };
     screen_start(&screen, lv_screen_active(), &world, &render, &board);
     bsp_display_unlock();
+    audio_start();      /* after the screen: they share the control wires, and the volume is restored by now */
 
     if (xTaskCreate(motion_task, "motion", 4096, NULL, 5, NULL) != pdPASS)
         ESP_LOGE(TAG, "Motion task did not start: no tilt or shake");
@@ -328,6 +431,9 @@ void app_main(void)
     uint8_t want_scene = (uint8_t)world.scene, want_color = (uint8_t)world.color;
     int64_t changed = reported;
     int64_t best_retry_at = 0;
+    kept_t want_rest = s_kept;
+    int64_t kept_changed = reported, kept_saved = reported, kept_retry_at = 0, battery_at = reported;
+    uint32_t ink_saved = world.app.ink.edits;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         const int64_t now = esp_timer_get_time();
@@ -340,7 +446,37 @@ void app_main(void)
         const bool report = now - reported >= 5000000;
         const char *screen_state = power_name(&screen.power);
         if (report) screen_take_stats(&screen, &frames, &updates, &worst);
+        kept_t kept;
+        world_keep(&world, &kept);
+        /* the drawing is saved on leaving it, and packed while nothing can change it */
+        size_t ink_size = 0;
+        const bool ink_due = ink && ink_packed && world.view != VIEW_DRAW && world.app.ink.edits != ink_saved;
+        if (ink_due) {
+            ink_saved = world.app.ink.edits;
+            ink_size = world.app.draw.any ? ink_pack(ink, ink_packed, INK_SAVED_MAX) : 0;
+        }
         bsp_display_unlock();
+
+        if (ink_due) ink_save(ink_packed, ink_size);
+        if (now - battery_at >= 10000000) {
+            battery_look();
+            battery_at = now;
+        }
+
+        /* The pet's needs change all the time, so by themselves they are saved once a minute.
+           Anything else is saved once it has stayed put for a moment. */
+        kept_t rest = kept;
+        memcpy(rest.pet, s_kept.pet, sizeof rest.pet);
+        if (memcmp(&rest, &want_rest, sizeof rest)) {
+            want_rest = rest;
+            kept_changed = now;
+        }
+        const bool rest_due = memcmp(&rest, &s_kept, sizeof rest) && now - kept_changed > 1500000;
+        const bool pet_due = memcmp(kept.pet, s_kept.pet, sizeof kept.pet) && now - kept_saved > 60000000;
+        if ((rest_due || pet_due) && now >= kept_retry_at) {
+            if (kept_save(&kept)) kept_saved = now;
+            else kept_retry_at = now + 10000000;
+        }
 
         /* save once the choice has stayed put for a moment, to spare the flash */
         if (scene != want_scene || color != want_color) {
@@ -359,11 +495,12 @@ void app_main(void)
         if (report) {
             const float seconds = (float)(now - reported) / 1e6f;
             ESP_LOGI(TAG, "%s, fps %.1f (drawn %.1f), worst frame %u ms, internal free %u, lowest %u, PSRAM free %u, "
-                          "draw stack spare %u",
+                          "draw stack spare %u, sound %s, its stack spare %u",
                      screen_state, (double)((float)frames / seconds), (double)((float)updates / seconds), (unsigned)worst,
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)s_stack_spare);
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)s_stack_spare,
+                     audio_ready() ? "ready" : "off", audio_stack_spare());
             reported = now;
         }
     }

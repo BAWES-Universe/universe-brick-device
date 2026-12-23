@@ -3,6 +3,9 @@
 #include <math.h>
 #include <string.h>
 
+#include "sound.h"
+#include "world_int.h"
+
 #define TAU_F 6.2831853f
 #define MAX_STEP (1.0f / 60.0f)   /* movement is worked out in steps no longer than this */
 #define GAME_STEP (1.0f / 120.0f) /* so the game plays the same at any frame rate */
@@ -11,6 +14,8 @@
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 /* xorshift: its own generator so tests can repeat a run exactly */
+static float rnd(world_t *w);
+float world_rnd(world_t *w) { return rnd(w); }
 static float rnd(world_t *w)
 {
     uint32_t x = w->rng;
@@ -35,6 +40,7 @@ void world_init(world_t *w, scene_t scene, int color, uint32_t seed)
     w->pose.face = FACE_REST;
     w->pose.x = w->b.x;
     w->pose.y = w->b.y;
+    apps_init(w);
 }
 
 bool world_on_brick(const world_t *w, float x, float y)
@@ -75,6 +81,7 @@ static void physics(world_t *w, float dt)
             b->vy -= 1.65f * v * ny;
             if (v > 150) {
                 b->qv += fminf(9, v / 90);
+                sound_note(150 + v / 6, .07f, WAVE_TRIANGLE, .3f, 0, 0);
                 w->blink_t = .1f;
             }
         }
@@ -100,13 +107,13 @@ static void flappy_reset(world_t *w)
     }
 }
 
-static void burst(world_t *w, float x, float y, int n, float speed)
+void world_burst(world_t *w, float x, float y, int n, float speed, int color)
 {
     for (int i = 0; i < n && w->nbits < MAX_BITS; i++) {
         const float a = rnd(w) * TAU_F, s = speed * (.4f + rnd(w) * .6f);
         const float life = .7f + rnd(w) * .6f, size = 5 + rnd(w) * 6;
         w->bits[w->nbits++] = (brick_bit_t){ x, y, cosf(a) * s, sinf(a) * s - speed * .5f,
-                                             life, size, (uint8_t)(i % 5) };
+                                             life, size, (uint8_t)(color < 0 ? i % 5 : color) };
     }
 }
 
@@ -116,7 +123,8 @@ static void flappy_hit(world_t *w)
     f->dead = true;
     f->dead_at = w->now;
     f->run = false;
-    burst(w, FLAPPY_X, f->y, 18, 300);
+    world_burst(w, FLAPPY_X, f->y, 18, 300, BIT_RAINBOW);
+    sound_note(180, .3f, WAVE_SAW, .2f, 0, 60);
 }
 
 static void flappy_step(world_t *w, float dt)
@@ -130,6 +138,7 @@ static void flappy_step(world_t *w, float dt)
         f->wall[i].x -= 150 * dt;
         if (was >= FLAPPY_X && f->wall[i].x < FLAPPY_X) {
             f->score++;
+            sound_note(780, .09f, WAVE_SQUARE, .1f, 0, 0);
             if (f->score > f->best) f->best = f->score;
         }
         if (f->wall[i].x < -70) {
@@ -153,6 +162,7 @@ static void flappy_tap(world_t *w)
     }
     f->run = true;
     f->v = -370;
+    sound_note(420, .07f, WAVE_TRIANGLE, .2f, 0, 620);
 }
 
 /* ------------------------------------------------------------ moving between screens */
@@ -162,6 +172,14 @@ void world_app_spot(int i, float *x, float *y)
     const float a = -TAU_F / 4 + TAU_F * (float)i / APP_COUNT;
     *x = SCREEN_C + cosf(a) * APPS_R;
     *y = SCREEN_C + sinf(a) * APPS_R;
+}
+
+const char *world_app_name(int i)
+{
+    static const char *const name[APP_COUNT] = {
+        "Balance", "Draw", "Music", "Calculator", "Focus", "Pet", "Flappy Brick", "Bubble wrap",
+    };
+    return i >= 0 && i < APP_COUNT ? name[i] : "";
 }
 
 static int ring_near(float x, float y)
@@ -181,10 +199,18 @@ static int ring_near(float x, float y)
     return best;
 }
 
-static void go(world_t *w, view_t view, float x, float y)
+static void ring_point(world_t *w, float x, float y)
 {
-    if (view == w->view) return;
+    const int n = ring_near(x, y);
+    if (n != w->sel && n >= 0) sound_note(500.0f + n * 40, .04f, WAVE_TRIANGLE, .3f, 0, 0);
+    w->sel = n;
+}
+
+/* The change of screen itself: no sound, and the app is left as it was. */
+static void show(world_t *w, view_t view, float x, float y)
+{
     if (w->view == VIEW_FLAPPY) w->game.run = false;     /* leaving ends the round */
+    apps_leave(w, w->view);
     w->view = view;
     w->wipe_at = w->now;
     w->wipe_x = x;
@@ -197,14 +223,22 @@ static void go(world_t *w, view_t view, float x, float y)
     if (view == VIEW_FLAPPY) flappy_reset(w);
 }
 
+void world_go(world_t *w, view_t view, float x, float y)
+{
+    if (view == w->view) return;
+    show(w, view, x, y);
+    apps_enter(w, view);
+    sound_note(520, .06f, WAVE_TRIANGLE, .3f, 0, 0);
+}
+
 void world_button(world_t *w, bool pressed, double t)
 {
     if (!pressed) {
         /* held since start-up does not count: it has to be seen up first */
         if (w->button_down && t - w->button_since < 1.0) {
-            if (w->view == VIEW_HOME) go(w, VIEW_APPS, SCREEN_C, SCREEN_C);
-            else if (w->view == VIEW_APPS) go(w, VIEW_HOME, SCREEN_C, SCREEN_C);
-            else go(w, VIEW_APPS, SCREEN_C, SCREEN_C);
+            const bool app = w->view >= VIEW_FIRST_APP && w->view < VIEW_FIRST_APP + APP_COUNT;
+            const view_t to = w->view == VIEW_HOME ? VIEW_APPS : app ? VIEW_APPS : VIEW_HOME;
+            world_go(w, to, SCREEN_C, SCREEN_C);
         }
         w->button_seen_up = true;
         w->button_down = false;
@@ -239,11 +273,14 @@ void world_step(world_t *w, float dt)
     const float ease = fminf(1, dt * 12);
     w->tilt_x += (w->tilt_tx - w->tilt_x) * ease;
     w->tilt_y += (w->tilt_ty - w->tilt_y) * ease;
+    w->level_x += (w->level_tx - w->level_x) * ease;
+    w->level_y += (w->level_ty - w->level_y) * ease;
 
     if (w->view == VIEW_FLAPPY) {
         const int n = (int)ceilf(dt / GAME_STEP);
         for (int i = 0; i < n; i++) flappy_step(w, dt / (float)n);
     }
+    apps_step(w, dt);
     if (w->view != VIEW_HOME) {
         step_bits(w, dt);
         return;
@@ -314,8 +351,9 @@ void world_touch_down(world_t *w, float x, float y, double t)
     w->p = (brick_pointer_t){ .on = true, .x = x, .y = y, .sx = x, .sy = y, .t_down = t, .t_move = t };
     w->b.grab = false;
     if (w->view == VIEW_HOME) w->b.grab = world_on_brick(w, x, y);
-    else if (w->view == VIEW_APPS) w->sel = ring_near(x, y);
-    else flappy_tap(w);
+    else if (w->view == VIEW_APPS) ring_point(w, x, y);
+    else if (w->view == VIEW_FLAPPY) flappy_tap(w);
+    else apps_down(w, x, y);
 }
 
 void world_touch_move(world_t *w, float x, float y, double t)
@@ -333,7 +371,8 @@ void world_touch_move(world_t *w, float x, float y, double t)
     p->moved += d;
     p->t_move = t;
 
-    if (w->view == VIEW_APPS) w->sel = ring_near(x, y);
+    if (w->view == VIEW_APPS) ring_point(w, x, y);
+    else if (w->view != VIEW_HOME) apps_move(w, x, y);
     if (w->view != VIEW_HOME || !b->grab) return;
     const float speed = hypotf(p->vx, p->vy);
     if (!b->held && world_on_brick(w, x, y)) {
@@ -354,8 +393,8 @@ void world_touch_move(world_t *w, float x, float y, double t)
 /* A swipe that did not start on the Brick: up opens the ring, sideways changes the scene. */
 static void swipe(world_t *w, float x, float y)
 {
-    if (y < -60 && fabsf(y) > fabsf(x)) go(w, VIEW_APPS, SCREEN_C, 440);
-    else if (y > 60 && fabsf(y) > fabsf(x)) return;          /* down: nothing there yet */
+    if (y < -60 && fabsf(y) > fabsf(x)) world_go(w, VIEW_APPS, SCREEN_C, 440);
+    else if (y > 60 && fabsf(y) > fabsf(x)) world_go(w, VIEW_CONTROLS, SCREEN_C, 20);
     else if (fabsf(x) > 70) w->scene = (scene_t)((w->scene + (x < 0 ? 1 : SCENE_COUNT - 1)) % SCENE_COUNT);
 }
 
@@ -370,17 +409,19 @@ void world_touch_up(world_t *w, double t)
         const int s = ring_near(p->x, p->y);
         w->sel = SEL_NONE;
         if (s == SEL_HOME) {
-            go(w, VIEW_HOME, SCREEN_C, SCREEN_C);
+            world_go(w, VIEW_HOME, SCREEN_C, SCREEN_C);
         } else if (s >= 0) {
             float sx, sy;
             world_app_spot(s, &sx, &sy);
-            go(w, VIEW_FLAPPY, sx, sy);
+            world_go(w, (view_t)(VIEW_FIRST_APP + s), sx, sy);
         }
         return;
     }
-    if (w->view != VIEW_HOME) return;
-
     const bool tap = p->moved < 16 && t - p->t_down < .6;
+    if (w->view != VIEW_HOME) {
+        apps_up(w, tap);
+        return;
+    }
 
     if (b->held) {
         b->held = false;
@@ -396,6 +437,7 @@ void world_touch_up(world_t *w, double t)
     }
     if (tap && b->grab) {
         b->qv += 6;                       /* poke */
+        sound_note(260, .09f, WAVE_TRIANGLE, .3f, 0, 430);
         b->vx += (b->x - p->x) * 3;
     }
 }
@@ -409,14 +451,26 @@ void world_set_tilt(world_t *w, float x, float y)
 
 void world_shake(world_t *w)
 {
-    go(w, VIEW_HOME, SCREEN_C, SCREEN_C);
+    /* in these, hard movement is part of using them, or would lose something */
+    if (w->view == VIEW_BALANCE || w->view == VIEW_DRAW || w->view == VIEW_FLAPPY) return;
+    world_go(w, VIEW_HOME, SCREEN_C, SCREEN_C);
     w->dizzy = 2.4f;
     w->b.qv += 4;
+    static const float tune[4] = { 500, 440, 380, 320 };
+    for (int i = 0; i < 4; i++) sound_note(tune[i], .1f, WAVE_TRIANGLE, .25f, i * .1f, 0);
+}
+
+void world_set_level(world_t *w, float x, float y)
+{
+    if (!isfinite(x) || !isfinite(y)) return;
+    w->level_tx = clampf(x, -2, 2);
+    w->level_ty = clampf(y, -2, 2);
 }
 
 void world_doze(world_t *w)
 {
-    go(w, VIEW_HOME, SCREEN_C, SCREEN_C);
+    w->resume = w->view >= VIEW_FIRST_APP && w->view < VIEW_FIRST_APP + APP_COUNT ? w->view : VIEW_HOME;
+    if (w->view != VIEW_HOME) show(w, VIEW_HOME, SCREEN_C, SCREEN_C);
     w->p.on = false;
     w->b.held = w->b.grab = false;
     w->dozing = true;
@@ -428,7 +482,13 @@ void world_wake(world_t *w)
 {
     if (!w->dozing) return;
     w->dozing = false;
-    w->nbits = 0;
     w->blink_t = 2.0f;
     w->b.qv += 5;
+    /* the sleep squares go; the timer's confetti, if it is what woke us, stays */
+    int kept = 0;
+    for (int i = 0; i < w->nbits; i++)
+        if (w->bits[i].color != BIT_SLEEP) w->bits[kept++] = w->bits[i];
+    if (w->resume != VIEW_HOME) show(w, w->resume, SCREEN_C, SCREEN_C);     /* as it was left */
+    w->nbits = kept;
+    w->resume = VIEW_HOME;
 }

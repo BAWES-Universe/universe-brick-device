@@ -30,6 +30,12 @@
 #define MOVE_SMOOTH_S          0.20f  /* after smoothing over this long, which cancels vibration */
 #define MOVE_REST_S            1.0f   /* "how it was lying" follows along this slowly */
 
+/* ---- turned on its face: sleep at once; turned back: wake */
+#define FACE_DOWN_G            0.8f   /* this much of gravity pointing out through the back */
+#define FACE_DOWN_AFTER_MS    1000
+#define FACE_VOTES_NEEDED        2    /* touches on a flat screen before it trusts which way is up */
+#define FACE_VOTES_MAX           5
+
 /* ---- how often things run */
 #define MOTION_READ_AWAKE_MS     10
 #define MOTION_READ_ASLEEP_MS    37   /* not a multiple of mains hum, so it does not alias to a steady push */
@@ -61,6 +67,10 @@ typedef struct {
     uint32_t t_ms;          /* in this state */
     int brightness;         /* what the light should be now, percent */
     bool wake_wanted;       /* something happened while the screen chip was still settling */
+    int bright;             /* the brightness chosen in the controls */
+    int fade_from;
+    uint32_t down_ms;       /* how long it has been face down */
+    bool face_down;
 } power_t;
 
 void power_init(power_t *p);
@@ -70,6 +80,14 @@ void power_init(power_t *p);
  */
 panel_cmd_t power_step(power_t *p, uint32_t gap_ms, bool activity);
 static inline bool power_is_awake(const power_t *p) { return p->state == POWER_AWAKE; }
+/*
+ * z: gravity across the screen, in g; up_sign: its sign with the screen facing up, 0 unknown,
+ * which leaves this off. Returns +1 when it has just been turned on its face, -1 when it has
+ * just been turned back, else 0. While face_down is set, movement should not count.
+ */
+int power_face(power_t *p, uint32_t gap_ms, float z, int up_sign);
+/* Fade out and sleep now, without waiting. */
+void power_sleep_now(power_t *p);
 /* false while there is no picture to draw */
 static inline bool power_draws(const power_t *p) { return p->state != POWER_ASLEEP && p->state != POWER_WAKING; }
 const char *power_name(const power_t *p);
