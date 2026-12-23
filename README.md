@@ -12,12 +12,12 @@
 <p align="center">
   <img src="docs/images/brick.webp" alt="The Brick being poked and flung, changing scenes and playing Flappy Brick" width="400">
   <br>
-  <sub>Drawn on a PC by the firmware's own drawing code. It has not run on a board yet.</sub>
+  <sub>Drawn on a PC by the firmware's own drawing code.</sub>
 </p>
 
 <p align="center">
   <a href="https://github.com/BAWES-Universe/universe-brick-device/actions/workflows/ci.yml"><img src="https://github.com/BAWES-Universe/universe-brick-device/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <img src="https://img.shields.io/badge/status-early%2C%20untested%20on%20hardware-orange" alt="Status: early, untested on hardware">
+  <img src="https://img.shields.io/badge/status-early-orange" alt="Status: early">
   <a href="https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75C"><img src="https://img.shields.io/badge/board-Waveshare%20AMOLED%201.75C-8629fc" alt="Board: Waveshare ESP32-S3-Touch-AMOLED-1.75C"></a>
   <img src="https://img.shields.io/badge/ESP--IDF-5.5.5-E7352C?logo=espressif&logoColor=white" alt="ESP-IDF 5.5.5">
   <img src="https://img.shields.io/badge/LVGL-9.5-343839" alt="LVGL 9.5">
@@ -34,7 +34,9 @@
 This is the start of a [Universe](https://universe.bawes.net) Brick you can carry: a small companion that lives on its own screen, reacts to your finger and has a game built in.
 
 > [!IMPORTANT]
-> **Early days.** The firmware builds and passes its tests on a PC, but it has **not been run on a real board yet**. It has **no Wi-Fi, no talking, no sound and no link to your Universe account** yet. Flash it if you want to try it and help find what breaks.
+> **Early days.** The Brick has **no Wi-Fi, no talking, no sound and no link to your Universe account** yet.
+>
+> Version 0.1.0 has run on a real board (23 December 2026): it starts cleanly and the home screen draws about 57 frames a second, with about 198 KB of internal memory and 7.5 MB of PSRAM free. The code here is **0.1.1**, with small fixes, and has **not been on a board yet**.
 
 ![Night scene, the Brick being petted, the app ring and Flappy Brick](docs/images/screens.png)
 
@@ -80,7 +82,7 @@ cd universe-brick-device/firmware
 
 It usually shows up as `COM3` or similar on Windows (check Device Manager), `/dev/cu.usbmodem…` on macOS and `/dev/ttyACM0` on Linux. Use yours in place of `PORT` below.
 
-If nothing shows up, turn the board off, hold **BOOT**, and plug the cable in while holding it.
+**For the first install,** turn the board off, hold **BOOT**, and plug the cable in while holding it. Later updates work without the button.
 
 ### 4. Back up the whole board, and check the copy
 
@@ -106,21 +108,25 @@ idf.py -p PORT erase-flash flash monitor
 
 The first build downloads the board's libraries, so it needs internet. `monitor` shows what the board prints; press `Ctrl+]` to leave.
 
+**Screen still dark?** Unplug the board and plug it back in **without** holding BOOT. On Windows it can stay in download mode after writing.
+
 ### Go back to the original software
 
 ```sh
 python -m esptool --chip esp32s3 -p PORT -b 460800 write_flash 0 stock-backup.bin
 ```
 
+We have not tested restoring a backup yet.
+
 No backup? Waveshare publishes a [factory image](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75C/Firmware-Flashing) for this board. It restores their software, not your own settings.
 
 ## Found something?
 
-The first people to run this on a board will teach us the most. [Open an issue](https://github.com/BAWES-Universe/universe-brick-device/issues/new/choose) and tell us what you saw. In particular:
+The first people to run this on their own boards will teach us the most. [Open an issue](https://github.com/BAWES-Universe/universe-brick-device/issues/new/choose) and tell us what you saw. In particular:
 
 - Does the picture appear, and do the colours look right?
-- When you tip the board, does the Brick slide the right way? The direction is a guess so far (`firmware/main/core/motion.h`).
-- How smooth is it? The monitor prints frames per second and free memory every 5 seconds.
+- When you tip the board, does the Brick slide the right way? The direction is not confirmed yet (`firmware/main/core/motion.h`).
+- How smooth are the game and the rainy scene? The monitor prints frames per second and free memory every 5 seconds.
 
 ## Work on it without a board
 
