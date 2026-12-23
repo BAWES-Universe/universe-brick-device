@@ -1117,6 +1117,22 @@ static void test_apps_on_lvgl(void)
     CHECK(!pw.app.focus.run && ps.power.face_down && ps.power.state == POWER_AWAKE, "the alarm was lost (%s)",
           power_name(&ps.power));
 
+    /* the timer ends just as the screen goes to sleep, and only then is it turned over */
+    power_up(48);
+    pw.app.ctl.up_votes = FACE_VOTES_NEEDED;
+    for (int i = 0; i < 4000 && ps.power.state != POWER_ASLEEP; i++) pc_run(16);
+    CHECK(ps.power.state == POWER_ASLEEP, "not asleep (%s)", power_name(&ps.power));
+    pw.app.focus.left = pw.app.focus.total = 60;
+    pw.app.focus.run = true;
+    pw.app.focus.end_at = 0;
+    pc_run(60);        /* one frame of the sleeping screen, still inside the chip's settle time */
+    CHECK(!pw.app.focus.run && ps.power.state == POWER_ASLEEP, "run %d, %s", pw.app.focus.run, power_name(&ps.power));
+    ps.power.down_ms = FACE_DOWN_AFTER_MS - 1;
+    board.in.face_z = -1;
+    pc_run(600);
+    CHECK(ps.power.face_down && ps.power.state == POWER_AWAKE, "turning it over lost the alarm (%s)",
+          power_name(&ps.power));
+
     /* the chosen light, and the battery */
     power_up(44);
     pw.app.ctl.bright = 40;

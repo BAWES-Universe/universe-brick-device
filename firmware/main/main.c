@@ -458,7 +458,8 @@ void app_main(void)
         if (report) screen_take_stats(&screen, &frames, &updates, &worst);
         kept_t kept;
         world_keep(&world, &kept);
-        /* the drawing is saved on leaving it, and packed while nothing can change it */
+        /* The drawing is saved on leaving it, also when dozing off leaves it, so that running flat
+           asleep loses nothing. It is packed while nothing can change it. */
         size_t ink_size = 0;
         uint32_t ink_edits = 0;
         const bool ink_due = ink && ink_packed && world.view != VIEW_DRAW && world.app.ink.edits != ink_saved

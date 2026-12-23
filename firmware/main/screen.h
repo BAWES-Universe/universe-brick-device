@@ -49,6 +49,7 @@ typedef struct {
     uint32_t finger_still_ms;
     bool touch_swallowed;           /* this finger only woke it */
     bool button_swallowed;          /* this press only woke it */
+    bool alarm_due;                 /* the timer ended and the screen is not yet lit for it */
     uint32_t nudge_ms;
     int nudge;                      /* which of four places the picture sits in */
     /* counted since the last screen_take_stats */

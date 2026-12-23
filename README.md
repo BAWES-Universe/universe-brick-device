@@ -52,7 +52,7 @@ This is the start of a [Universe](https://universe.bawes.net) Brick you can carr
 | Shake the board | Gets dizzy (in most apps, a shake takes you home) |
 | Swipe sideways, away from the Brick | Moves to another scene: Sunset, Night, Rain, Black |
 | Swipe up, or press **BOOT** | Opens the app ring. In an app, **BOOT** goes back to the ring, and on the ring it goes home |
-| On the home screen, swipe down, starting beside the Brick | Shows brightness, volume, quiet mode and the battery level (swipe up to close) |
+| On the home screen, swipe down, starting beside the Brick | Shows brightness, volume, quiet mode and the battery level (swipe up from the middle, between the two sliders, to close) |
 | Leave it alone for 20 seconds | Dims and dozes off, and 10 seconds later the screen turns off |
 | Touch it, press **BOOT** or pick it up | Wakes up |
 | Turn it on its face | Sleeps at once, after it has learned which way is up (touch it twice while it lies flat) |
@@ -70,7 +70,7 @@ This is the start of a [Universe](https://universe.bawes.net) Brick you can carr
 | Flappy Brick | Tap to fly between the walls |
 | Bubble wrap | Pop them all |
 
-Your scene, best scores, drawing, pet and settings are kept when you restart. The drawing is saved when you leave **Draw**, so press **BOOT** to leave it before you unplug. A very busy drawing is not kept, and the one saved before it stays.
+Your scene, best scores, drawing, pet and settings are kept when you restart. The drawing is saved when you leave **Draw** or when the screen dozes off. Before you unplug, press **BOOT** to leave it and wait a few seconds. If a save fails it is tried again every 10 seconds, and only the monitor says so. A very busy drawing is not kept, and the one saved before it stays.
 
 ## Get the board
 
@@ -128,7 +128,7 @@ idf.py build
 idf.py -p PORT erase-flash flash monitor
 ```
 
-`erase-flash` removes everything on the board, so run this only after step 4. To update a Brick later, use `idf.py -p PORT flash monitor` to keep its settings, scores and drawing. Leave **Draw** first and give it a second, so the drawing is saved.
+`erase-flash` removes everything on the board, so run this only after step 4. To update a Brick later, use `idf.py -p PORT flash monitor` to keep its settings, scores and drawing. Leave **Draw** first and wait a few seconds, so the drawing is saved.
 
 The first build downloads the board's libraries, so it needs internet. `monitor` shows what the board prints; press `Ctrl+]` to leave.
 

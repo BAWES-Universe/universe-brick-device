@@ -92,17 +92,19 @@ static void frame(lv_timer_t *timer)
     const int up_sign = *votes >= FACE_VOTES_NEEDED ? 1 : *votes <= -FACE_VOTES_NEEDED ? -1 : 0;
     if (in.has_battery) s->world->app.ctl.battery = in.battery;
     const bool alarm = world_background(s->world, in.seconds, (float)gap / 1000.0f);
+    /* The timer rings only once, so its wake is kept until the screen is really lit. */
+    if (alarm) s->alarm_due = true;
     const int turned = power_face(&s->power, gap, in.face_z, up_sign);
     /* lying on its face, a knock on the table is not a reason to light up */
     const bool stirred = (in.moved || in.shaken) && !s->power.face_down;
-    const bool activity = resting || s->touched || in.button || stirred || alarm || turned < 0
+    const bool activity = resting || s->touched || in.button || stirred || s->alarm_due || turned < 0
                           || (was == POWER_AWAKE && world_busy(s->world));
     s->touched = false;
     s->power.bright = s->world->app.ctl.bright;
     if (in.button && was != POWER_AWAKE) s->button_swallowed = true;
 
-    /* A timer that ends in the very frame it is turned over still lights the screen: it rings only once. */
-    const bool turn_off = turned > 0 && !alarm;
+    /* turning it over does not cancel the timer's wake */
+    const bool turn_off = turned > 0 && !s->alarm_due;
     if (turn_off) power_sleep_now(&s->power);
     const panel_cmd_t cmd = power_step(&s->power, gap, activity && !turn_off);
 
@@ -116,6 +118,7 @@ static void frame(lv_timer_t *timer)
     if (refused) power_panel_failed(&s->power, cmd);
     if (was == POWER_AWAKE && s->power.state != POWER_AWAKE) world_doze(s->world);
     if (was != POWER_AWAKE && s->power.state == POWER_AWAKE) world_wake(s->world);
+    if (s->power.state == POWER_AWAKE) s->alarm_due = false;
     if (cmd == PANEL_SLEEP) lv_timer_set_period(s->timer, SCREEN_ASLEEP_FRAME_MS);
     if (cmd == PANEL_SLEEP_OUT) lv_timer_set_period(s->timer, SCREEN_FRAME_MS);
 
