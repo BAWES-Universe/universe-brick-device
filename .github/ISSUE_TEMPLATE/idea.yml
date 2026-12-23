@@ -1,0 +1,10 @@
+name: Idea
+description: Something you would like your Brick to do
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: What should your Brick do?
+      description: Say it the way you would ask your Brick.
+    validations:
+      required: true

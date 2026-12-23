@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firmware:
+    name: Build firmware
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.5
+          target: esp32s3
+          path: firmware
+          command: idf.py build && idf.py merge-bin -o brick-merged.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brick-merged
+          path: firmware/build/brick-merged.bin
+          if-no-files-found: error
+
+  tests:
+    name: PC tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get LVGL (same version as the firmware)
+        run: git clone --depth 1 --branch v9.5.0 https://github.com/lvgl/lvgl.git "$RUNNER_TEMP/lvgl"
+      - name: Build with memory and undefined-behaviour checks
+        run: |
+          cmake -S firmware/host -B build-host -DLVGL_DIR="$RUNNER_TEMP/lvgl" -DSANITIZE=ON
+          cmake --build build-host -j "$(nproc)"
+      - name: Run tests
+        run: ./build-host/brick_test
