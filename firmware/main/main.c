@@ -1,0 +1,321 @@
+/*
+ * First Brick home screen for the Waveshare ESP32-S3-Touch-AMOLED-1.75C.
+ * No network code, no eFuse writes, and nothing is written to the power chip.
+ */
+#include <stdatomic.h>
+#include <string.h>
+
+#include "bsp/esp-bsp.h"
+#include "bsp/display.h"
+#include "bsp/touch.h"
+#include "driver/gpio.h"
+#include "esp_heap_caps.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "qmi8658.h"
+
+#include "motion.h"
+#include "render.h"
+#include "screen.h"
+#include "world.h"
+
+static const char *TAG = "brick";
+
+#define BRIGHTNESS_PERCENT 95
+#define SCREEN_TASK_STACK (12 * 1024)
+#define SEND_LINES 30       /* the screen is fed in pieces this tall */
+#define SIDE_BUTTON GPIO_NUM_0     /* BOOT; low while pressed */
+
+/* ------------------------------------------------------------ scenes, built into the image */
+
+#define SCENE_ASSET(name)                                                    \
+    extern const uint8_t name##_start[] asm("_binary_scene_" #name "_bin_start"); \
+    extern const uint8_t name##_end[] asm("_binary_scene_" #name "_bin_end");
+SCENE_ASSET(sunset)
+SCENE_ASSET(night)
+SCENE_ASSET(rain)
+
+static void load_scene(scene_t scene, uint16_t *dst)
+{
+    const size_t size = SCREEN_PX * SCREEN_PX * sizeof(uint16_t);
+    const uint8_t *src = NULL, *end = NULL;
+    if (scene == SCENE_SUNSET) src = sunset_start, end = sunset_end;
+    else if (scene == SCENE_NIGHT) src = night_start, end = night_end;
+    else if (scene == SCENE_RAIN) src = rain_start, end = rain_end;
+
+    if (src && (size_t)(end - src) == size) memcpy(dst, src, size);
+    else memset(dst, 0, size);      /* Black */
+}
+
+/* ------------------------------------------------------------ motion sensor */
+
+static _Atomic int s_tilt_x, s_tilt_y;     /* thousandths */
+static atomic_bool s_shaken;
+
+/* Runs on its own, so a missing or stuck sensor never holds up the screen. */
+static void motion_task(void *arg)
+{
+    (void)arg;
+    static qmi8658_dev_t imu;
+    static motion_t motion;
+    i2c_master_bus_handle_t bus = bsp_i2c_get_handle();
+
+    esp_err_t err = qmi8658_init(&imu, bus, QMI8658_ADDRESS_HIGH);
+    if (err == ESP_OK) {
+        /* mg units; the gyroscope is not used, so it stays off to save power */
+        qmi8658_set_accel_unit_mg(&imu, true);
+        err = qmi8658_enable_sensors(&imu, QMI8658_ENABLE_ACCEL);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Motion sensor did not start (%s): no tilt or shake", esp_err_to_name(err));
+        vTaskDelete(NULL);
+        return;
+    }
+    motion_init(&motion);
+    ESP_LOGI(TAG, "Motion sensor started");
+
+    int64_t last = esp_timer_get_time();
+    int failures = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        float x, y, z;
+        if (qmi8658_read_accel(&imu, &x, &y, &z) != ESP_OK) {
+            if (++failures == 100) {
+                ESP_LOGW(TAG, "Motion sensor stopped answering");
+                s_tilt_x = 0;
+                s_tilt_y = 0;
+            }
+            if (failures >= 100) vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
+        failures = 0;
+        const int64_t now = esp_timer_get_time();
+        const float dt = (float)(now - last) / 1e6f;
+        last = now;
+        if (motion_feed(&motion, x / 1000, y / 1000, z / 1000, dt)) s_shaken = true;
+        s_tilt_x = (int)(motion.tilt_x * 1000);
+        s_tilt_y = (int)(motion.tilt_y * 1000);
+    }
+}
+
+static atomic_uint s_stack_spare;          /* of the task that draws */
+
+static void before_frame(world_t *w)
+{
+    s_stack_spare = (unsigned)uxTaskGetStackHighWaterMark(NULL);
+    world_set_tilt(w, (float)s_tilt_x / 1000, (float)s_tilt_y / 1000);
+    if (atomic_exchange(&s_shaken, false)) world_shake(w);
+    world_button(w, gpio_get_level(SIDE_BUTTON) == 0, (double)esp_timer_get_time() / 1e6);
+}
+
+/* Only ever an input. It is set up after start-up, because at reset this pin picks download mode. */
+static void button_start(void)
+{
+    const gpio_config_t cfg = {
+        .pin_bit_mask = 1ULL << SIDE_BUTTON,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    if (gpio_config(&cfg) != ESP_OK) ESP_LOGE(TAG, "Side button did not start");
+}
+
+/* ------------------------------------------------------------ what is remembered */
+
+static nvs_handle_t s_nvs;
+static bool s_nvs_ok;
+static uint8_t s_saved_scene, s_saved_color;
+static uint32_t s_saved_best;
+
+static void settings_load(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        /* only the settings area of this image's own layout */
+        if (nvs_flash_erase() == ESP_OK) err = nvs_flash_init();
+    }
+    if (err == ESP_OK) err = nvs_open("brick", NVS_READWRITE, &s_nvs);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Settings not available (%s): scene and colour will not be kept", esp_err_to_name(err));
+        return;
+    }
+    s_nvs_ok = true;
+    nvs_get_u8(s_nvs, "scene", &s_saved_scene);   /* left at 0 if never saved */
+    nvs_get_u8(s_nvs, "color", &s_saved_color);
+    nvs_get_u32(s_nvs, "best", &s_saved_best);
+}
+
+static bool best_save(uint32_t best)
+{
+    if (!s_nvs_ok) return false;
+    if (nvs_set_u32(s_nvs, "best", best) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) {
+        ESP_LOGW(TAG, "Could not save the best score");
+        return false;
+    }
+    s_saved_best = best;
+    return true;
+}
+
+static void settings_save(uint8_t scene, uint8_t color)
+{
+    if (!s_nvs_ok) return;
+    if (nvs_set_u8(s_nvs, "scene", scene) == ESP_OK && nvs_set_u8(s_nvs, "color", color) == ESP_OK
+        && nvs_commit(s_nvs) == ESP_OK) {
+        s_saved_scene = scene;
+        s_saved_color = color;
+    } else {
+        ESP_LOGW(TAG, "Could not save the scene and colour");
+    }
+}
+
+/* ------------------------------------------------------------ screen and touch */
+
+/* The panel only takes windows that start on an even pixel and end on an odd one. */
+static void even_windows(lv_event_t *e)
+{
+    lv_area_t *a = lv_event_get_param(e);
+    a->x1 &= ~1;
+    a->y1 &= ~1;
+    a->x2 |= 1;
+    a->y2 |= 1;
+}
+
+/*
+ * The same steps as the board package's bsp_display_start(), except that there a touch chip
+ * that does not answer stops the whole program. Here the screen starts anyway.
+ */
+static lv_display_t *screen_and_touch_start(void)
+{
+    bsp_display_cfg_t cfg = {
+        .lv_adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG(),
+        .rotation = ESP_LV_ADAPTER_ROTATE_0,
+        .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
+        .touch_flags = { .swap_xy = 0, .mirror_x = 1, .mirror_y = 1 },
+    };
+    cfg.lv_adapter_cfg.task_stack_size = SCREEN_TASK_STACK;
+    if (esp_lv_adapter_init(&cfg.lv_adapter_cfg) != ESP_OK) return NULL;
+
+    const bsp_display_config_t hw = { .max_transfer_sz = BSP_LCD_H_RES * BSP_LCD_V_RES * BSP_LCD_BITS_PER_PIXEL / 8 };
+    esp_lcd_panel_handle_t panel = NULL;
+    esp_lcd_panel_io_handle_t io = NULL;
+    if (bsp_display_new(&hw, &panel, &io) != ESP_OK) return NULL;
+
+    const esp_lv_adapter_display_config_t disp_cfg = {
+        .panel = panel,
+        .panel_io = io,
+        .profile = {
+            .interface = ESP_LV_ADAPTER_PANEL_IF_OTHER,
+            .rotation = cfg.rotation,
+            .hor_res = BSP_LCD_H_RES,
+            .ver_res = BSP_LCD_V_RES,
+            /* In internal memory on purpose: from PSRAM the SPI driver would make a
+               temporary internal copy of every piece anyway. */
+            .buffer_height = SEND_LINES,
+            .use_psram = false,
+            .enable_ppa_accel = false,
+            .require_double_buffer = true,
+        },
+        .tear_avoid_mode = cfg.tear_avoid_mode,
+    };
+    lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
+    if (!disp) return NULL;
+    lv_obj_set_style_bg_color(lv_display_get_screen_active(disp), lv_color_black(), 0);
+    lv_display_add_event_cb(disp, even_windows, LV_EVENT_INVALIDATE_AREA, NULL);
+    bsp_display_brightness_set(BRIGHTNESS_PERCENT);
+
+    esp_lcd_touch_handle_t touch = NULL;
+    esp_err_t err = bsp_touch_new(&cfg, &touch);
+    if (err == ESP_OK && touch) {
+        const esp_lv_adapter_touch_config_t touch_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, touch);
+        if (!esp_lv_adapter_register_touch(&touch_cfg)) ESP_LOGE(TAG, "Touch could not be added");
+    } else {
+        ESP_LOGE(TAG, "Touch chip did not start (%s): the screen runs without it", esp_err_to_name(err));
+    }
+
+    if (esp_lv_adapter_start() != ESP_OK) return NULL;
+    return disp;
+}
+
+/* ------------------------------------------------------------ start */
+
+void app_main(void)
+{
+    static world_t world;
+    static render_t render;
+    static screen_t screen;
+
+    settings_load();
+
+    const size_t size = SCREEN_PX * SCREEN_PX * sizeof(uint16_t);
+    uint16_t *fb = heap_caps_aligned_alloc(64, size, MALLOC_CAP_SPIRAM);
+    uint16_t *bg = heap_caps_aligned_alloc(64, size, MALLOC_CAP_SPIRAM);
+    if (!fb || !bg) {
+        ESP_LOGE(TAG, "Not enough memory for the picture");
+        return;
+    }
+    if (!screen_and_touch_start()) {
+        ESP_LOGE(TAG, "Screen did not start");
+        return;
+    }
+
+    world_init(&world, (scene_t)s_saved_scene, s_saved_color, esp_random());
+    world.game.best = (int)s_saved_best;
+    render_init(&render, fb, bg, load_scene);
+    button_start();
+
+    while (bsp_display_lock(100) != ESP_OK) { }   /* the screen task may be drawing */
+    screen_start(&screen, lv_screen_active(), &world, &render, before_frame);
+    bsp_display_unlock();
+
+    if (xTaskCreate(motion_task, "motion", 4096, NULL, 5, NULL) != pdPASS)
+        ESP_LOGE(TAG, "Motion task did not start: no tilt or shake");
+
+    /* This task now only saves changes and reports how things are running. */
+    int64_t reported = esp_timer_get_time();
+    uint8_t want_scene = (uint8_t)world.scene, want_color = (uint8_t)world.color;
+    int64_t changed = reported;
+    int64_t best_retry_at = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(250));
+        const int64_t now = esp_timer_get_time();
+
+        if (bsp_display_lock(100) != ESP_OK) continue;
+        const uint8_t scene = (uint8_t)world.scene, color = (uint8_t)world.color;
+        const uint32_t best = (uint32_t)world.game.best;
+        const bool round_over = !world.game.run;
+        uint32_t frames = 0, updates = 0, worst = 0;
+        const bool report = now - reported >= 5000000;
+        if (report) screen_take_stats(&screen, &frames, &updates, &worst);
+        bsp_display_unlock();
+
+        /* save once the choice has stayed put for a moment, to spare the flash */
+        if (scene != want_scene || color != want_color) {
+            want_scene = scene;
+            want_color = color;
+            changed = now;
+        } else if ((scene != s_saved_scene || color != s_saved_color) && now - changed > 1500000) {
+            settings_save(scene, color);
+            changed = now;
+        }
+
+        /* a failed save is tried again, but not on every pass */
+        if (round_over && best > s_saved_best && now >= best_retry_at && !best_save(best))
+            best_retry_at = now + 10000000;
+
+        if (report) {
+            const float seconds = (float)(now - reported) / 1e6f;
+            ESP_LOGI(TAG, "fps %.1f (drawn %.1f), worst frame %u ms, internal free %u, lowest %u, PSRAM free %u, "
+                          "draw stack spare %u",
+                     (double)((float)frames / seconds), (double)((float)updates / seconds), (unsigned)worst,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)s_stack_spare);
+            reported = now;
+        }
+    }
+}

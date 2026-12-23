@@ -1,5 +1,163 @@
-# Universe Brick device
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/bawes-universe-logo-dark.svg">
+    <img src="docs/images/bawes-universe-logo-light.svg" alt="BAWES Universe" width="180">
+  </picture>
+</p>
+
+<h1 align="center">Universe Brick</h1>
+
+<p align="center">Your Brick, alive on a round touchscreen you can hold.</p>
+
+<p align="center">
+  <img src="docs/images/brick.webp" alt="The Brick being poked and flung, changing scenes and playing Flappy Brick" width="400">
+  <br>
+  <sub>Drawn on a PC by the firmware's own drawing code.</sub>
+</p>
+
+<p align="center">
+  <a href="https://github.com/BAWES-Universe/universe-brick-device/actions/workflows/ci.yml"><img src="https://github.com/BAWES-Universe/universe-brick-device/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <img src="https://img.shields.io/badge/status-early-orange" alt="Status: early">
+  <a href="https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75C"><img src="https://img.shields.io/badge/board-Waveshare%20AMOLED%201.75C-8629fc" alt="Board: Waveshare ESP32-S3-Touch-AMOLED-1.75C"></a>
+  <img src="https://img.shields.io/badge/ESP--IDF-5.5.5-E7352C?logo=espressif&logoColor=white" alt="ESP-IDF 5.5.5">
+  <img src="https://img.shields.io/badge/LVGL-9.5-343839" alt="LVGL 9.5">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
+  <a href="https://discord.gg/CXceJWnwNT"><img src="https://img.shields.io/badge/Discord-Join%20us-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://bawes.net"><img src="https://img.shields.io/badge/website-bawes.net-0A0814" alt="Website"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-setup"><img src="https://img.shields.io/badge/Quick%20setup-8629fc?style=for-the-badge" alt="Quick setup"></a>
+  <a href="#get-the-board"><img src="https://img.shields.io/badge/Get%20the%20board-14121E?style=for-the-badge" alt="Get the board"></a>
+</p>
+
+This is the start of a [Universe](https://universe.bawes.net) Brick you can carry: a small companion that lives on its own screen, reacts to your finger and has a game built in.
+
+> [!IMPORTANT]
+> **Early days.** The Brick has **no Wi-Fi, no talking, no sound and no link to your Universe account** yet.
+>
+> Version 0.1.0 has run on a real board (23 December 2026): it starts cleanly and the home screen draws about 57 frames a second, with about 198 KB of internal memory and 7.5 MB of PSRAM free. The code here is **0.1.1**, with small fixes. It has not been on a board by itself; the next version, built on it, is being tried on one now.
+
+![Night scene, the Brick being petted, the app ring and Flappy Brick](docs/images/screens.png)
+
+## What it does today
+
+| Do this | And the Brick |
+|---|---|
+| Tap it | Squashes and bounces |
+| Stroke it slowly | Enjoys it, with hearts |
+| Rub it fast, back and forth | Is tickled |
+| Drag it and let go | Flies and bounces around the screen |
+| Tilt the board | Slides your way |
+| Shake the board | Gets dizzy |
+| Swipe sideways, away from the Brick | Moves to another scene: Sunset, Night, Rain, Black |
+| Swipe up, or press **BOOT** | Opens the app ring, with **Flappy Brick** on it |
+
+Your scene and best score are kept when you restart.
+
+## Get the board
+
+You need the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**: a 1.75" round 466×466 AMOLED touchscreen in an aluminium case, with a motion sensor, two microphones and USB-C. See [Waveshare's page for it](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75C).
+
+It is sold two ways. **To carry it around, pick the one with the battery included.** The other one only runs while plugged in, unless you add a battery. We have not tested this firmware on battery yet.
+
+The 1.75C is the only model this code is written for. Waveshare also sells a 1.75 without the C, which we have not tried.
+
+You also need a USB-C cable that carries data, and a computer with Windows, macOS or Linux.
+
+## Quick setup
+
+### 1. Install ESP-IDF 5.5.5
+
+Follow [Espressif's install guide](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32s3/get-started/index.html) and pick version **5.5.5**. Then open the ESP-IDF terminal (on Windows, the "ESP-IDF PowerShell" shortcut). Run every command below in that terminal.
+
+### 2. Get the code
+
+```sh
+git clone https://github.com/BAWES-Universe/universe-brick-device.git
+cd universe-brick-device/firmware
+```
+
+### 3. Plug in the board and find its port
+
+It usually shows up as `COM3` or similar on Windows (check Device Manager), `/dev/cu.usbmodem…` on macOS and `/dev/ttyACM0` on Linux. Use yours in place of `PORT` below.
+
+**For the first install,** turn the board off, hold **BOOT**, and plug the cable in while holding it. Later updates work without the button.
+
+### 4. Back up the whole board, and check the copy
+
+> [!WARNING]
+> Step 5 **removes everything on the board**: the software it came with and all its settings, including saved Wi-Fi. Do not go on until the copy is the full size and matches.
+
+Do this once, before the first install. If an older `stock-backup.bin` is in the folder, move it away first, so a failed copy cannot pass for a new one. Run the three commands one at a time and **stop at any error**.
+
+```sh
+python -m esptool --chip esp32s3 -p PORT -b 460800 --after no_reset read_flash 0 0x2000000 stock-backup.bin
+python -c "import os; n = os.path.getsize('stock-backup.bin'); print(n, 'full size' if n == 33554432 else 'WRONG SIZE, do not go on')"
+python -m esptool --chip esp32s3 -p PORT -b 460800 --after no_reset verify_flash 0 stock-backup.bin
+```
+
+1. The first copies all 32 MB, which takes several minutes.
+2. The second must say `33554432 full size`.
+3. The third compares the copy with the board and must end with `verify OK`.
+
+`--after no_reset` keeps the board from starting up in between and changing its own memory. Keep the file somewhere safe and private: it can hold your Wi-Fi password.
+
+### 5. Erase the board and install
+
+```sh
+idf.py set-target esp32s3
+idf.py build
+idf.py -p PORT erase-flash flash monitor
+```
+
+`erase-flash` removes everything on the board, so run this only after step 4. To update a Brick later, use `idf.py -p PORT flash monitor` to keep its scene and best score.
+
+The first build downloads the board's libraries, so it needs internet. `monitor` shows what the board prints; press `Ctrl+]` to leave.
+
+**Screen still dark?** Unplug the board and plug it back in **without** holding BOOT. On Windows it can stay in download mode after writing.
+
+### Go back to the original software
+
+```sh
+python -m esptool --chip esp32s3 -p PORT -b 460800 write_flash 0 stock-backup.bin
+```
+
+We have not tested restoring a backup yet.
+
+No backup? Waveshare publishes a [factory image](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75C/Firmware-Flashing) for this board. It restores their software, not your own settings.
+
+## Found something?
+
+The first people to run this on their own boards will teach us the most. [Open an issue](https://github.com/BAWES-Universe/universe-brick-device/issues/new/choose) and tell us what you saw. In particular:
+
+- Does the picture appear, and do the colours look right?
+- When you tip the board, does the Brick slide the right way? The direction is not confirmed yet (`firmware/main/core/motion.h`).
+- How smooth are the game and the rainy scene? The monitor prints frames per second and free memory every 5 seconds.
+
+## Work on it without a board
+
+The movement, game and drawing are plain C, so they run on a PC. After one `idf.py build` (which downloads LVGL):
+
+```sh
+cmake -S host -B build-host && cmake --build build-host -j
+./build-host/brick_test
+```
+
+| Folder | What is in it |
+|---|---|
+| `firmware/main/core/` | The Brick: movement and game, tilt and shake, drawing |
+| `firmware/main/` | The screen and board code |
+| `firmware/host/` | The PC tests and picture maker |
+| `firmware/tools/` | Scripts that made the art from the design mock, and the font |
+
+Changes come in as pull requests to `main`. CI builds the firmware and runs the tests on each one, and keeps the built image (`brick-merged.bin`) with the run.
+
+## Related
+
+- [workadventure-universe](https://github.com/BAWES-Universe/workadventure-universe): the Universe world where Bricks live
+- [workadventure-universe-admin](https://github.com/BAWES-Universe/workadventure-universe-admin): Orbit, the admin app
 
 ## License
 
-[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0-only).
+[AGPL-3.0](LICENSE). The Rubik font in `firmware/tools/fonts` is under the [SIL Open Font License](firmware/tools/fonts/OFL.txt). ESP-IDF, LVGL and Waveshare's board libraries are downloaded when you build and keep their own licenses. The BAWES and Universe logos belong to BAWES.

@@ -1,0 +1,25 @@
+name: Something is broken
+description: Tell us what went wrong
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: What you did, what you saw, and what you expected.
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Where
+      options:
+        - On the board, on USB power
+        - On the board, on battery
+        - While building or flashing
+        - PC tests
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What the monitor printed
+      description: Paste a few lines. Remove anything private first.
+      render: text

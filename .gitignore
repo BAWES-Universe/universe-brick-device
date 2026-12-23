@@ -1,0 +1,11 @@
+# build output
+build/
+build-host/
+managed_components/
+sdkconfig
+sdkconfig.old
+
+# board backups hold your Wi-Fi password: never commit them
+*.bin
+!firmware/main/assets/*.bin
+backup/
