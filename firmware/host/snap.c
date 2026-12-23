@@ -145,5 +145,13 @@ int main(int argc, char **argv)
     w.game.y = 330;
     w.game.wall[0].x = 190;
     save("18_game_over", &w);
+
+    /* asleep: shown at full brightness here; on the device the light is turned down */
+    w = at(SCENE_SUNSET, 1.0);
+    w.dozing = true;
+    w.nbits = 2;
+    w.bits[0] = (brick_bit_t){ 291, 170, 0, 0, 1, 8, 5 };
+    w.bits[1] = (brick_bit_t){ 300, 112, 0, 0, 1, 8, 5 };
+    pose("19_dozing", w);
     return 0;
 }

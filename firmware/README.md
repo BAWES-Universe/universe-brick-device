@@ -7,6 +7,7 @@
 
 - `main/core/` plain C: movement and game (`world.c`), tilt and shake (`motion.c`), drawing (`render.c`).
 - `main/screen.c` LVGL glue, also run by the tests. `main/main.c` the board.
+- Dimming and sleep: rules, times and levels in `main/core/power.h`; `power.c` decides, `screen.c` acts.
 - Tilt direction: two lines at the top of `main/core/motion.h`.
 - `sdkconfig.final` is the settings file this image was built with, kept for reading.
 - `tools/fonts/Rubik.ttf` is under the SIL Open Font License (`OFL.txt` beside it).

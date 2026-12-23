@@ -8,7 +8,10 @@ uint16_t pc_panel[SCREEN_PX * SCREEN_PX];
 static uint32_t s_ms;
 static int s_x, s_y;
 static bool s_down;
-int pc_odd_windows;
+int pc_odd_windows, pc_flushes;
+
+void pc_jump(uint32_t ms) { s_ms += ms; }
+uint32_t pc_clock(void) { return s_ms; }
 
 void pc_load_scene(scene_t scene, uint16_t *dst)
 {
@@ -33,6 +36,7 @@ static uint32_t tick(void) { return s_ms; }
 static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
     const int w = a->x2 - a->x1 + 1;
+    pc_flushes++;
     /* the panel only takes windows from an even pixel to an odd one */
     if ((a->x1 & 1) || (a->y1 & 1) || !(a->x2 & 1) || !(a->y2 & 1)) pc_odd_windows++;
     for (int y = a->y1; y <= a->y2; y++)

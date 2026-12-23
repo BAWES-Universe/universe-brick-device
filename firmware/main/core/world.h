@@ -46,7 +46,7 @@ typedef struct {
 /* a falling square: a heart while petted, or confetti when the flying Brick hits something */
 typedef struct {
     float x, y, vx, vy, life, size;
-    uint8_t color;          /* 0..4, see render.c; 0 is the heart pink */
+    uint8_t color;          /* 0..5, see render.c; 0 is the heart pink, 5 the sleep square */
 } brick_bit_t;
 
 typedef struct {
@@ -71,6 +71,7 @@ typedef struct {
     float tilt_x, tilt_y;   /* smoothed tilt, -1..1 */
     float tilt_tx, tilt_ty; /* tilt asked for by the motion sensor */
     float dizzy;            /* seconds of dizziness left */
+    bool dozing;            /* eyes shut, little squares drifting up: the screen is dimmed or off */
     float blink_t;
     uint32_t rng;
 
@@ -101,6 +102,10 @@ void world_touch_up(world_t *w, double t);
 
 void world_set_tilt(world_t *w, float x, float y);
 void world_shake(world_t *w);
+/* The screen is about to dim: go home and fall asleep. */
+void world_doze(world_t *w);
+/* Eyes open with a small bounce. Does nothing if it was not dozing. */
+void world_wake(world_t *w);
 /* The side button, read every frame. A short press moves between home, the ring and the game. */
 void world_button(world_t *w, bool pressed, double t);
 /* Where an app sits on the ring. */

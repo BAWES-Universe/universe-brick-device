@@ -8,7 +8,7 @@ const [mock, ppmDir, outDir] = process.argv.slice(2);
 if (!outDir) { console.error('usage: node tools/compare.js <mock> <ppm dir> <out dir>'); process.exit(2); }
 const html = fs.readFileSync(mock, 'utf8').replace('window.__t={', `window.__x={
   draw(){g=screenCtx;g.setTransform(1,0,0,1,0,0);g.globalAlpha=1;dt=0;V[cur].draw();drawBits()},
-  set now(v){now=v},set blinkT(v){blinkT=v},set dizzy(v){dizzy=v},set scene(v){scene=v},set cur(v){cur=v},ringApps};window.__t={`);
+  set now(v){now=v},set blinkT(v){blinkT=v},set mood(v){mood=v},get bits(){return bits},set dizzy(v){dizzy=v},set scene(v){scene=v},set cur(v){cur=v},ringApps};window.__t={`);
 
 const moments = [
   ['01_sunset_rest', 'Sunset', 1.0], ['02_night_rest', 'Night', 7.4], ['03_rain_rest', 'Rain', 1.0], ['04_black_rest', 'Black', 1.0],
@@ -22,6 +22,7 @@ const moments = [
   ['16_game_ready', 'Sunset', 3.0, { view: 'flappy', F: { y: 210, v: 0, run: false, dead: 0, n: 0, p: [{ x: 430, g: 195 }, { x: 620, g: 242 }, { x: 810, g: 229 }] } }],
   ['17_game_flying', 'Sunset', 3.0, { view: 'flappy', F: { y: 235, v: -200, run: true, dead: 0, n: 12, p: [{ x: 96, g: 230 }, { x: 286, g: 262 }, { x: 476, g: 200 }] } }],
   ['18_game_over', 'Sunset', 3.0, { view: 'flappy', F: { y: 330, v: 500, run: false, dead: 1, n: 12, p: [{ x: 190, g: 230 }, { x: 286, g: 262 }, { x: 476, g: 200 }] } }],
+  ['19_dozing', 'Sunset', 1.0, { mood: 'sleep', bits: [[291, 170], [300, 112]] }],
 ];
 
 (async () => {
@@ -49,6 +50,8 @@ const moments = [
       t.P.on = false;
       if (set.blinkT !== undefined) x.blinkT = set.blinkT;
       if (set.dizzy) x.dizzy = set.dizzy;
+      if (set.mood) x.mood = set.mood;
+      for (const [bx, by] of set.bits || []) x.bits.push({ x: bx, y: by, vx: 0, vy: 0, l: 1, c: '#c9d2ff', z: 8 });
       Object.assign(t.B, set.B || {});
       Object.assign(t.P, set.P || {});
       if (set.view === 'apps') {

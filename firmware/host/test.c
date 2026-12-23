@@ -557,6 +557,456 @@ static void test_on_lvgl(void)
     CHECK(!memcmp(pc_panel, fb, sizeof fb), "glass differs in the game");
     CHECK(s.worst_ms <= 17, "frame timer gap %u ms", (unsigned)s.worst_ms);
     CHECK(pc_odd_windows == 0, "%d windows with odd edges", pc_odd_windows);
+    lv_timer_delete(s.timer);
+    lv_obj_delete(s.canvas);
+}
+
+/* ------------------------------------------------------------ dimming and sleep: the rules alone */
+
+/* runs power.c in frames of `gap` ms for `ms`, noting the first panel command */
+static panel_cmd_t idle_for(power_t *p, uint32_t ms, uint32_t gap)
+{
+    panel_cmd_t seen = PANEL_NONE;
+    for (uint32_t t = 0; t < ms; t += gap) {
+        const panel_cmd_t c = power_step(p, gap, false);
+        if (c != PANEL_NONE && seen == PANEL_NONE) seen = c;
+    }
+    return seen;
+}
+
+static void test_power_rules(void)
+{
+    power_t p;
+    power_init(&p);
+    CHECK(p.state == POWER_AWAKE && p.brightness == POWER_BRIGHT, "does not start lit");
+    idle_for(&p, 19984, 16);
+    CHECK(p.state == POWER_AWAKE, "dimmed early");
+    idle_for(&p, 16, 16);
+    CHECK(p.state == POWER_DIMMED, "not dimmed at 20 s (%s)", power_name(&p));
+    idle_for(&p, 256, 16);
+    CHECK(p.brightness < POWER_BRIGHT && p.brightness > POWER_DIM, "no fade, %d", p.brightness);
+    idle_for(&p, 256, 16);
+    CHECK(p.brightness == POWER_DIM, "dim level %d", p.brightness);
+    idle_for(&p, 9440, 16);
+    CHECK(p.state == POWER_DIMMED, "slept early (%s)", power_name(&p));
+    idle_for(&p, 48, 16);
+    CHECK(p.state == POWER_FADING, "not going to sleep at 30 s (%s)", power_name(&p));
+    CHECK(idle_for(&p, 520, 16) == PANEL_SLEEP, "screen not told to sleep");
+    CHECK(p.state == POWER_ASLEEP && p.brightness == 0, "not asleep and dark");
+    CHECK(idle_for(&p, 3600 * 1000, 1000) == PANEL_NONE && p.state == POWER_ASLEEP, "did not stay asleep");
+
+    /* waking: one command, a wait, the other, and a touch that came and went is enough */
+    CHECK(power_step(&p, 50, true) == PANEL_SLEEP_OUT, "no sleep out");
+    CHECK(p.brightness == 0 && !power_draws(&p), "lit or drawing before the screen chip is ready");
+    CHECK(idle_for(&p, 112, 16) == PANEL_NONE, "display on too soon");
+    CHECK(power_step(&p, 30, false) == PANEL_ON && p.state == POWER_AWAKE && p.brightness == POWER_BRIGHT,
+          "did not come on");
+
+    /* woken before the screen chip has settled from going to sleep: waits, then wakes */
+    power_init(&p);
+    power_step(&p, 25000, false);
+    power_step(&p, 12000, false);
+    CHECK(power_step(&p, 600, false) == PANEL_SLEEP, "setup");
+    CHECK(power_step(&p, 16, true) == PANEL_NONE, "sleep out too soon after sleep in");
+    CHECK(power_step(&p, 50, false) == PANEL_NONE, "sleep out too soon after sleep in");
+    CHECK(power_step(&p, 80, false) == PANEL_SLEEP_OUT, "the early touch was forgotten");
+
+    /* activity while dimmed or fading wakes at once, with no screen command */
+    power_init(&p);
+    idle_for(&p, 21000, 16);
+    CHECK(power_step(&p, 16, true) == PANEL_NONE && p.state == POWER_AWAKE && p.brightness == POWER_BRIGHT,
+          "dim did not wake");
+    idle_for(&p, 30200, 16);
+    CHECK(p.state == POWER_FADING, "setup fading (%s)", power_name(&p));
+    CHECK(power_step(&p, 16, true) == PANEL_NONE && p.state == POWER_AWAKE, "fade did not wake");
+
+    /* long stalls take one step at a time, and huge gaps do not wrap the counters round */
+    power_init(&p);
+    CHECK(power_step(&p, UINT32_MAX, false) == PANEL_NONE && p.state == POWER_DIMMED, "stall 1");
+    CHECK(power_step(&p, UINT32_MAX, false) == PANEL_NONE && p.state == POWER_FADING, "stall 2");
+    CHECK(power_step(&p, UINT32_MAX, false) == PANEL_SLEEP && p.state == POWER_ASLEEP, "stall 3");
+    CHECK(power_step(&p, UINT32_MAX, false) == PANEL_NONE && p.t_ms == UINT32_MAX, "stall 4");
+    power_init(&p);
+    p.idle_ms = UINT32_MAX - 5;
+    power_step(&p, 100, false);
+    CHECK(p.state == POWER_DIMMED && p.idle_ms == UINT32_MAX, "idle count wrapped");
+}
+
+/* ------------------------------------------------------------ real movement, and not a buzzing desk */
+
+typedef void (*reading_fn)(float t, float *x, float *y, float *z);
+
+/* seconds of "moving" seen, reading every `ms` */
+static float moving_for(reading_fn at, float seconds, int ms, float *first, float *last)
+{
+    motion_t m;
+    motion_init(&m);
+    float total = 0;
+    if (first) *first = -1;
+    if (last) *last = -1;
+    for (int i = 0; i * ms < seconds * 1000; i++) {
+        const float t = i * ms / 1000.0f;
+        float x, y, z;
+        at(t, &x, &y, &z);
+        motion_feed(&m, x, y, z, ms / 1000.0f);
+        if (m.moving) {
+            total += ms / 1000.0f;
+            if (first && *first < 0) *first = t;
+            if (last) *last = t;
+        }
+    }
+    return total;
+}
+
+static float buzz_hz, buzz_g;
+static void buzzing(float t, float *x, float *y, float *z)
+{
+    const float a = buzz_g * sinf(t * 6.2831853f * buzz_hz);
+    *x = a * .6f + frand(-.01f, .01f);
+    *y = a * .5f + frand(-.01f, .01f);
+    *z = 1 + a + frand(-.01f, .01f);
+}
+static void typing(float t, float *x, float *y, float *z)
+{
+    *x = *y = 0;
+    *z = fmodf(t + .12f, .23f) < .005f ? 1.35f : 1 + frand(-.015f, .015f);    /* not the very first reading */
+}
+/* lifted off the table at 2 s, tipped towards the face, then held still */
+static void picked_up(float t, float *x, float *y, float *z)
+{
+    const float u = t < 2 ? 0 : t > 2.7f ? 1 : (t - 2) / .7f;
+    *x = 0;
+    *y = sinf(u * .7f);
+    *z = cosf(u * .7f) + (t > 2 && t < 2.3f ? .15f : 0);
+}
+/* turned slowly in the hand: 30 degrees over two seconds */
+static void turned(float t, float *x, float *y, float *z)
+{
+    const float u = t < 2 ? 0 : t > 4 ? 1 : (t - 2) / 2;
+    *x = sinf(u * .52f);
+    *y = 0;
+    *z = cosf(u * .52f);
+}
+
+static void test_movement(void)
+{
+    const int reads[] = { MOTION_READ_AWAKE_MS, MOTION_READ_ASLEEP_MS };
+    const float hz[] = { 13, 30, 47, 50, 60, 120, 173 }, g[] = { .03f, .08f, .12f };
+    for (int k = 0; k < 2; k++) {
+        for (int i = 0; i < 7; i++)
+            for (int j = 0; j < 3; j++) {
+                buzz_hz = hz[i];
+                buzz_g = g[j];
+                const float s = moving_for(buzzing, 60, reads[k], NULL, NULL);
+                CHECK(s == 0, "desk buzz %g Hz %g g counted as movement for %.2f s (every %d ms)",
+                      buzz_hz, buzz_g, s, reads[k]);
+            }
+        CHECK(moving_for(typing, 60, reads[k], NULL, NULL) == 0, "typing counted as movement (%d ms)", reads[k]);
+
+        float first, last;
+        moving_for(picked_up, 20, reads[k], &first, &last);
+        CHECK(first >= 2 && first < 2.4f, "pick-up noticed at %.2f s (every %d ms)", first, reads[k]);
+        CHECK(last < 8, "still 'moving' at %.2f s after being picked up (%d ms)", last, reads[k]);
+        moving_for(turned, 20, reads[k], &first, &last);
+        CHECK(first >= 2 && first < 3.2f, "slow turn noticed at %.2f s (every %d ms)", first, reads[k]);
+        CHECK(last < 9, "still 'moving' at %.2f s after a slow turn (%d ms)", last, reads[k]);
+    }
+}
+
+/* ------------------------------------------------------------ dimming and sleep on the board's screen code */
+
+static struct {
+    screen_in_t in;
+    int light;              /* last brightness sent */
+    bool on, sleeping;      /* what the screen chip has been told */
+    int sleeps, wakes, on_count;
+    uint32_t slept_at, out_at, on_at, lit_at;
+    int flushes_at_on, flushes_at_lit;
+    bool bad_order;
+} board;
+
+static void board_input(screen_in_t *in)
+{
+    *in = board.in;
+    in->seconds = pc_clock() / 1000.0;
+    board.in.moved = board.in.shaken = false;      /* these are true once */
+}
+
+static void board_light(int percent)
+{
+    if (percent > 0 && (board.sleeping || !board.on)) board.bad_order = true;
+    if (percent > 0 && board.light == 0) {
+        board.lit_at = pc_clock();
+        board.flushes_at_lit = pc_flushes;
+    }
+    board.light = percent;
+}
+
+static void board_panel(panel_cmd_t cmd)
+{
+    if (board.light != 0) board.bad_order = true;          /* only ever in the dark */
+    if (cmd == PANEL_SLEEP) {
+        board.on = false;
+        board.sleeping = true;
+        board.sleeps++;
+        board.slept_at = pc_clock();
+    } else if (cmd == PANEL_SLEEP_OUT) {
+        if (!board.sleeping || pc_clock() - board.slept_at < 120) board.bad_order = true;
+        board.sleeping = false;
+        board.wakes++;
+        board.out_at = pc_clock();
+    } else if (cmd == PANEL_ON) {
+        if (board.sleeping || pc_clock() - board.out_at < 120) board.bad_order = true;
+        board.on = true;
+        board.on_count++;
+        board.on_at = pc_clock();
+        board.flushes_at_on = pc_flushes;
+    }
+}
+
+static screen_t ps;
+static world_t pw;
+static uint16_t pfb[SCREEN_PX * SCREEN_PX], pbg[SCREEN_PX * SCREEN_PX];
+static render_t pr;
+
+/* a freshly switched-on device */
+static void power_up(uint32_t seed_value)
+{
+    static const screen_board_t hooks = { board_input, board_light, board_panel };
+    if (ps.timer) {
+        lv_timer_delete(ps.timer);
+        lv_obj_delete(ps.canvas);
+    }
+    pc_finger(0, 0, false);
+    pc_run(100);
+    memset(&board, 0, sizeof board);
+    board.on = true;
+    board.light = POWER_BRIGHT;
+    world_init(&pw, SCENE_SUNSET, 0, seed_value);
+    render_init(&pr, pfb, pbg, pc_load_scene);
+    screen_start(&ps, lv_screen_active(), &pw, &pr, &hooks);
+    pc_run(200);
+}
+
+/* what is on the glass is the picture, wherever the nudge has put it */
+static bool glass_matches(void)
+{
+    static const int place[4][2] = { { 0, 0 }, { NUDGE_PX, 0 }, { NUDGE_PX, NUDGE_PX }, { 0, NUDGE_PX } };
+    const int ox = place[ps.nudge][0], oy = place[ps.nudge][1];
+    for (int y = 0; y < SCREEN_PX; y++)
+        for (int x = 0; x < SCREEN_PX; x++) {
+            const uint16_t want = x < ox || y < oy ? 0 : pfb[(y - oy) * SCREEN_PX + x - ox];
+            if (pc_panel[y * SCREEN_PX + x] != want) {
+                printf("  glass at %d,%d is %04x, wanted %04x (place %d)\n", x, y, pc_panel[y * SCREEN_PX + x], want, ps.nudge);
+                return false;
+            }
+        }
+    return true;
+}
+
+static void to_sleep(void)
+{
+    pc_run(32000);
+    CHECK(ps.power.state == POWER_ASLEEP && board.sleeping && board.light == 0, "did not get to sleep (%s)",
+          power_name(&ps.power));
+}
+
+/* the screen came on properly: waited, drew, then lit */
+static void check_woke(const char *how)
+{
+    CHECK(ps.power.state == POWER_AWAKE && board.on && !board.sleeping && board.light == POWER_BRIGHT,
+          "%s: not awake (%s, light %d)", how, power_name(&ps.power), board.light);
+    CHECK(board.flushes_at_lit > board.flushes_at_on, "%s: lit before the new picture was sent", how);
+    CHECK(!board.bad_order, "%s: screen chip commands in the wrong order or too soon", how);
+    CHECK(!pw.dozing, "%s: eyes still shut", how);
+    CHECK(glass_matches(), "%s: glass differs from the picture", how);
+}
+
+static void test_power_on_lvgl(void)
+{
+    /* idle: dim at 20 s with eyes shut, asleep at about 30.5 s, then nothing is sent at all */
+    power_up(31);
+    pc_run(19500);
+    CHECK(ps.power.state == POWER_AWAKE && board.light == POWER_BRIGHT, "dimmed early");
+    pc_run(1200);
+    CHECK(ps.power.state == POWER_DIMMED && board.light == POWER_DIM, "not dim (%s %d)", power_name(&ps.power), board.light);
+    CHECK(pw.dozing && pw.pose.face == FACE_BLINK, "eyes not shut");
+    int squares = 0;
+    for (int i = 0; i < 400; i++) {
+        pc_run(16);
+        for (int k = 0; k < pw.nbits; k++) squares += pw.bits[k].color == 5;
+    }
+    CHECK(squares > 0, "no sleep squares");
+    CHECK(glass_matches(), "glass differs while dozing");
+    pc_run(2000);
+    CHECK(ps.power.state == POWER_DIMMED, "slept early");
+    pc_run(8000);
+    CHECK(ps.power.state == POWER_ASLEEP && board.sleeps == 1 && board.light == 0, "not asleep");
+    const int sent = pc_flushes;
+    pc_run(60000);
+    CHECK(pc_flushes == sent, "%d pieces sent while asleep", pc_flushes - sent);
+    CHECK(board.wakes == 0, "woke by itself");
+
+    /* a tap on the sleeping Brick: wakes, and does not poke it */
+    pc_finger(200, 260, true);
+    pc_run(60);
+    pc_finger(200, 260, false);
+    pc_run(600);
+    check_woke("tap");
+    CHECK(fabsf(pw.b.vx) < .01f && fabsf(pw.b.x - HOME_X) < .01f, "the waking tap poked it (vx %.2f)", pw.b.vx);
+    CHECK(pw.view == VIEW_HOME, "view %d", pw.view);
+    pc_finger(200, 260, true);
+    pc_run(60);
+    pc_finger(200, 260, false);
+    pc_run(40);
+    CHECK(fabsf(pw.b.vx) > 1, "the next tap did not poke it");
+
+    /* a swipe that wakes it opens nothing and changes nothing */
+    to_sleep();
+    for (int i = 0; i <= 25; i++) { pc_finger(233, 420 - i * 10, true); pc_run(17); }
+    pc_finger(233, 170, false);
+    pc_run(600);
+    check_woke("swipe up");
+    CHECK(pw.view == VIEW_HOME, "the waking swipe opened the ring");
+    to_sleep();
+    for (int i = 0; i <= 25; i++) { pc_finger(380 - i * 11, 100, true); pc_run(17); }
+    pc_finger(105, 100, false);
+    pc_run(600);
+    check_woke("swipe sideways");
+    CHECK(pw.scene == SCENE_SUNSET, "the waking swipe changed the scene");
+
+    /* a finger that stays down on the Brick after waking does nothing until it lifts */
+    to_sleep();
+    pc_finger(233, 260, true);
+    pc_run(1500);
+    for (int i = 0; i < 30; i++) { pc_finger(233 + (i % 2) * 70, 260, true); pc_run(40); }
+    CHECK(!pw.b.held && pw.b.tk == 0 && pw.b.pet == 0, "the waking finger petted, tickled or lifted it");
+    pc_finger(233, 260, false);
+    pc_run(100);
+    check_woke("held finger");
+
+    /* BOOT: the press that wakes does not open the ring; the next one does */
+    to_sleep();
+    board.in.button = true;
+    pc_run(400);
+    board.in.button = false;
+    pc_run(600);
+    check_woke("BOOT");
+    CHECK(pw.view == VIEW_HOME, "the waking press opened the ring");
+    board.in.button = true;
+    pc_run(100);
+    board.in.button = false;
+    pc_run(400);
+    CHECK(pw.view == VIEW_APPS, "the next press did not open the ring");
+    /* a very short press, shorter than the wake itself */
+    to_sleep();
+    CHECK(pw.view == VIEW_HOME, "did not go home to sleep from the ring");
+    board.in.button = true;
+    pc_run(60);
+    board.in.button = false;
+    pc_run(600);
+    check_woke("short BOOT");
+    CHECK(pw.view == VIEW_HOME, "the short waking press opened the ring");
+
+    /* picking it up */
+    to_sleep();
+    board.in.moved = true;
+    pc_run(600);
+    check_woke("picked up");
+    CHECK(board.on_at - board.out_at >= 130 && board.lit_at >= board.on_at, "waited %u ms",
+          (unsigned)(board.on_at - board.out_at));
+
+    /* a shake that wakes it does not make it dizzy */
+    to_sleep();
+    board.in.shaken = true;
+    pc_run(600);
+    check_woke("shaken");
+    CHECK(pw.dizzy == 0, "woke up dizzy");
+
+    /* movement keeps it awake; the picture shifts now and then */
+    const int place_before = ps.nudge;
+    for (int i = 0; i < 700; i++) { board.in.moved = true; pc_run(100); }
+    CHECK(ps.power.state == POWER_AWAKE && board.sleeps >= 1, "slept while being moved");
+    CHECK(ps.nudge != place_before, "the picture never shifted");
+    pc_run(200);
+    CHECK(glass_matches(), "glass differs after a shift");
+
+    /* a finger the chip never reports as lifted does not hold the screen on for ever */
+    power_up(38);
+    pc_finger(233, 260, true);
+    pc_run(59000);
+    CHECK(ps.power.state == POWER_AWAKE, "a resting finger let it dim early");
+    pc_run(33000);
+    CHECK(ps.power.state == POWER_ASLEEP, "a stuck finger kept it on (%s)", power_name(&ps.power));
+    pc_finger(120, 120, true);      /* the chip still says "down", somewhere else: someone is there */
+    pc_run(600);
+    check_woke("new place under a stuck finger");
+    CHECK(!pw.b.held && pw.view == VIEW_HOME, "it did something");
+    pc_finger(120, 120, false);
+    pc_run(100);
+
+    /* wake while dimmed: no screen command, and the touch does nothing else */
+    power_up(32);
+    pc_run(23000);
+    for (int i = 0; i <= 25; i++) { pc_finger(233, 420 - i * 10, true); pc_run(17); }
+    pc_finger(233, 170, false);
+    pc_run(300);
+    CHECK(ps.power.state == POWER_AWAKE && board.light == POWER_BRIGHT && board.sleeps == 0 && !pw.dozing, "dim wake");
+    CHECK(pw.view == VIEW_HOME, "a swipe on the dim screen opened the ring");
+
+    /* wake while fading out */
+    power_up(33);
+    for (int i = 0; i < 40000 && ps.power.state != POWER_FADING; i += 5) pc_run(5);
+    board.in.moved = true;
+    pc_run(100);
+    CHECK(ps.power.state == POWER_AWAKE && board.light == POWER_BRIGHT && board.sleeps == 0, "fade wake");
+
+    /* a game left alone: the round ends by itself and the screen sleeps */
+    power_up(34);
+    board.in.button = true; pc_run(100); board.in.button = false; pc_run(600);
+    pc_finger(233, 65, true); pc_run(80); pc_finger(233, 65, false); pc_run(600);
+    pc_finger(233, 300, true); pc_run(60); pc_finger(233, 300, false); pc_run(100);
+    CHECK(pw.view == VIEW_FLAPPY && pw.game.run, "setup game");
+    pc_run(5000);
+    CHECK(pw.game.dead && !pw.game.run, "abandoned round did not end");
+    pc_run(27000);
+    CHECK(ps.power.state == POWER_ASLEEP, "abandoned game kept it awake (%s)", power_name(&ps.power));
+
+    /* a game being played stays awake */
+    power_up(35);
+    board.in.button = true; pc_run(100); board.in.button = false; pc_run(600);
+    pc_finger(233, 65, true); pc_run(80); pc_finger(233, 65, false); pc_run(600);
+    for (int i = 0; i < 100; i++) { pc_finger(233, 300, true); pc_run(60); pc_finger(233, 300, false); pc_run(390); }
+    CHECK(ps.power.state == POWER_AWAKE && pw.view == VIEW_FLAPPY && board.sleeps == 0, "dimmed during play");
+
+    /* a long stall takes one step, not the whole way to sleep */
+    power_up(36);
+    pc_jump(10 * 60 * 1000);
+    pc_run(40);
+    CHECK(ps.power.state == POWER_DIMMED && board.sleeps == 0, "stall went to %s", power_name(&ps.power));
+
+    /* the millisecond clock wrapping round, 10 s into being idle */
+    power_up(37);
+    pc_jump(UINT32_MAX - 10000 - pc_clock());
+    board.in.moved = true;
+    pc_run(100);
+    board.in.moved = true;
+    pc_run(100);
+    CHECK(ps.power.state == POWER_AWAKE, "setup wrap (%s)", power_name(&ps.power));
+    pc_run(19000);
+    CHECK(pc_clock() < 20000 && ps.power.state == POWER_AWAKE, "wrap: dimmed early or clock did not wrap (%u %s)",
+          (unsigned)pc_clock(), power_name(&ps.power));
+    pc_run(1500);
+    CHECK(ps.power.state == POWER_DIMMED, "wrap: did not dim on time (%s)", power_name(&ps.power));
+    to_sleep();
+    board.in.moved = true;
+    pc_run(600);
+    check_woke("after the wrap");
+
+    CHECK(pc_odd_windows == 0, "%d windows with odd edges", pc_odd_windows);
+    lv_timer_delete(ps.timer);
+    lv_obj_delete(ps.canvas);
+    ps.timer = NULL;
 }
 
 int main(void)
@@ -570,6 +1020,9 @@ int main(void)
     test_motion();
     test_incremental_matches_full();
     test_on_lvgl();
+    test_power_rules();
+    test_movement();
+    test_power_on_lvgl();   /* after test_on_lvgl, which starts the pretend screen */
     printf("redraw in ordinary use:\n");
     report_redraw();
     printf("%d checks, %d failed\n", checks, failures);

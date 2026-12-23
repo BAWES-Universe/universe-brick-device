@@ -261,7 +261,7 @@ static void add_flappy(render_t *r, const world_t *w)
     }
 }
 
-static const uint32_t BIT_COLORS[5] = { 0xFC86AE, 0x7AEBCC, 0x80CDFF, 0xBC9AFA, 0xFFDA6B };
+static const uint32_t BIT_COLORS[6] = { 0xFC86AE, 0x7AEBCC, 0x80CDFF, 0xBC9AFA, 0xFFDA6B, 0xC9D2FF };
 
 static void build(render_t *r, const world_t *w)
 {

@@ -7,6 +7,9 @@
 extern uint16_t pc_panel[SCREEN_PX * SCREEN_PX];   /* what the glass would be showing */
 
 extern int pc_odd_windows;   /* windows the real panel would refuse */
+extern int pc_flushes;       /* pieces sent to the glass so far */
+void pc_jump(uint32_t ms);   /* time passes with nothing running, as in a stall */
+uint32_t pc_clock(void);
 void pc_load_scene(scene_t scene, uint16_t *dst);
 /* Starts LVGL with the pretend screen and finger; call once. */
 lv_display_t *pc_display_start(void);

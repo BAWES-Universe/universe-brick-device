@@ -10,6 +10,8 @@
 #include "bsp/touch.h"
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
+#include "esp_lcd_panel_commands.h"
+#include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -21,13 +23,13 @@
 #include "qmi8658.h"
 
 #include "motion.h"
+#include "power.h"
 #include "render.h"
 #include "screen.h"
 #include "world.h"
 
 static const char *TAG = "brick";
 
-#define BRIGHTNESS_PERCENT 95
 #define SCREEN_TASK_STACK (12 * 1024)
 #define SEND_LINES 30       /* the screen is fed in pieces this tall */
 #define SIDE_BUTTON GPIO_NUM_0     /* BOOT; low while pressed */
@@ -56,7 +58,8 @@ static void load_scene(scene_t scene, uint16_t *dst)
 /* ------------------------------------------------------------ motion sensor */
 
 static _Atomic int s_tilt_x, s_tilt_y;     /* thousandths */
-static atomic_bool s_shaken;
+static atomic_bool s_shaken, s_moved;
+static atomic_bool s_asleep;               /* the screen is off: read the sensor less often */
 
 /* Runs on its own, so a missing or stuck sensor never holds up the screen. */
 static void motion_task(void *arg)
@@ -83,7 +86,7 @@ static void motion_task(void *arg)
     int64_t last = esp_timer_get_time();
     int failures = 0;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(10));
+        vTaskDelay(pdMS_TO_TICKS(s_asleep ? MOTION_READ_ASLEEP_MS : MOTION_READ_AWAKE_MS));
         float x, y, z;
         if (qmi8658_read_accel(&imu, &x, &y, &z) != ESP_OK) {
             if (++failures == 100) {
@@ -99,6 +102,7 @@ static void motion_task(void *arg)
         const float dt = (float)(now - last) / 1e6f;
         last = now;
         if (motion_feed(&motion, x / 1000, y / 1000, z / 1000, dt)) s_shaken = true;
+        if (motion.moving) s_moved = true;
         s_tilt_x = (int)(motion.tilt_x * 1000);
         s_tilt_y = (int)(motion.tilt_y * 1000);
     }
@@ -106,12 +110,53 @@ static void motion_task(void *arg)
 
 static atomic_uint s_stack_spare;          /* of the task that draws */
 
-static void before_frame(world_t *w)
+static void read_inputs(screen_in_t *in)
 {
     s_stack_spare = (unsigned)uxTaskGetStackHighWaterMark(NULL);
-    world_set_tilt(w, (float)s_tilt_x / 1000, (float)s_tilt_y / 1000);
-    if (atomic_exchange(&s_shaken, false)) world_shake(w);
-    world_button(w, gpio_get_level(SIDE_BUTTON) == 0, (double)esp_timer_get_time() / 1e6);
+    in->tilt_x = (float)s_tilt_x / 1000;
+    in->tilt_y = (float)s_tilt_y / 1000;
+    in->shaken = atomic_exchange(&s_shaken, false);
+    in->moved = atomic_exchange(&s_moved, false);
+    in->button = gpio_get_level(SIDE_BUTTON) == 0;
+    in->seconds = (double)esp_timer_get_time() / 1e6;
+}
+
+/* ------------------------------------------------------------ the screen chip */
+
+static esp_lcd_panel_handle_t s_panel;
+static esp_lcd_panel_io_handle_t s_panel_io;
+
+static void set_light(int percent)
+{
+    bsp_display_brightness_set(percent);
+}
+
+/* A plain command over the four data lines, the way the panel driver frames them */
+static void panel_send(uint8_t command)
+{
+    const int framed = (0x02 << 24) | (command << 8);
+    esp_err_t err = esp_lcd_panel_io_tx_param(s_panel_io, framed, NULL, 0);
+    if (err != ESP_OK) ESP_LOGW(TAG, "Screen command 0x%02x failed: %s", command, esp_err_to_name(err));
+}
+
+/*
+ * Display off and sleep in, never deep standby. The driver's esp_lcd_panel_disp_sleep() goes on
+ * into deep standby when there is a reset pin, and coming back from that means a hardware reset
+ * and the board package's start-up commands, which wait 1.2 s. The waits between these commands
+ * are kept by power.c.
+ */
+static void panel_command(panel_cmd_t cmd)
+{
+    if (cmd == PANEL_SLEEP) {
+        esp_lcd_panel_disp_on_off(s_panel, false);
+        panel_send(LCD_CMD_SLPIN);
+        s_asleep = true;
+    } else if (cmd == PANEL_SLEEP_OUT) {
+        panel_send(LCD_CMD_SLPOUT);
+        s_asleep = false;
+    } else if (cmd == PANEL_ON) {
+        esp_lcd_panel_disp_on_off(s_panel, true);
+    }
 }
 
 /* Only ever an input. It is set up after start-up, because at reset this pin picks download mode. */
@@ -226,7 +271,9 @@ static lv_display_t *screen_and_touch_start(void)
     if (!disp) return NULL;
     lv_obj_set_style_bg_color(lv_display_get_screen_active(disp), lv_color_black(), 0);
     lv_display_add_event_cb(disp, even_windows, LV_EVENT_INVALIDATE_AREA, NULL);
-    bsp_display_brightness_set(BRIGHTNESS_PERCENT);
+    s_panel = panel;
+    s_panel_io = io;
+    bsp_display_brightness_set(POWER_BRIGHT);
 
     esp_lcd_touch_handle_t touch = NULL;
     esp_err_t err = bsp_touch_new(&cfg, &touch);
@@ -269,7 +316,8 @@ void app_main(void)
     button_start();
 
     while (bsp_display_lock(100) != ESP_OK) { }   /* the screen task may be drawing */
-    screen_start(&screen, lv_screen_active(), &world, &render, before_frame);
+    static const screen_board_t board = { .input = read_inputs, .brightness = set_light, .panel = panel_command };
+    screen_start(&screen, lv_screen_active(), &world, &render, &board);
     bsp_display_unlock();
 
     if (xTaskCreate(motion_task, "motion", 4096, NULL, 5, NULL) != pdPASS)
@@ -290,6 +338,7 @@ void app_main(void)
         const bool round_over = !world.game.run;
         uint32_t frames = 0, updates = 0, worst = 0;
         const bool report = now - reported >= 5000000;
+        const char *screen_state = power_name(&screen.power);
         if (report) screen_take_stats(&screen, &frames, &updates, &worst);
         bsp_display_unlock();
 
@@ -309,9 +358,9 @@ void app_main(void)
 
         if (report) {
             const float seconds = (float)(now - reported) / 1e6f;
-            ESP_LOGI(TAG, "fps %.1f (drawn %.1f), worst frame %u ms, internal free %u, lowest %u, PSRAM free %u, "
+            ESP_LOGI(TAG, "%s, fps %.1f (drawn %.1f), worst frame %u ms, internal free %u, lowest %u, PSRAM free %u, "
                           "draw stack spare %u",
-                     (double)((float)frames / seconds), (double)((float)updates / seconds), (unsigned)worst,
+                     screen_state, (double)((float)frames / seconds), (double)((float)updates / seconds), (unsigned)worst,
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)s_stack_spare);

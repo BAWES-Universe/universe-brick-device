@@ -290,6 +290,13 @@ void world_step(world_t *w, float dt)
     }
     if (blink) face = FACE_BLINK;
 
+    if (w->dozing) {
+        face = FACE_BLINK;
+        dx = dy = lean = 0;
+        if (rnd(w) < dt * .8f && w->nbits < MAX_BITS)
+            w->bits[w->nbits++] = (brick_bit_t){ b->x + 56, b->y - 130, 20, -330, 1.0f, 8, 5 };
+    }
+
     const float breathe = 1 + .012f * sinf(now * 1.7f);
     w->pose.face = face;
     w->pose.x = b->x;
@@ -405,4 +412,23 @@ void world_shake(world_t *w)
     go(w, VIEW_HOME, SCREEN_C, SCREEN_C);
     w->dizzy = 2.4f;
     w->b.qv += 4;
+}
+
+void world_doze(world_t *w)
+{
+    go(w, VIEW_HOME, SCREEN_C, SCREEN_C);
+    w->p.on = false;
+    w->b.held = w->b.grab = false;
+    w->dozing = true;
+    w->dizzy = 0;
+    w->b.pet = w->b.tk = 0;
+}
+
+void world_wake(world_t *w)
+{
+    if (!w->dozing) return;
+    w->dozing = false;
+    w->nbits = 0;
+    w->blink_t = 2.0f;
+    w->b.qv += 5;
 }

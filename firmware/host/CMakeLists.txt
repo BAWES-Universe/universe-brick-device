@@ -16,7 +16,7 @@ target_include_directories(lvgl PUBLIC ${LVGL_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE)
 target_compile_options(lvgl PRIVATE -w)
 
-add_library(brick STATIC ${MAIN}/core/world.c ${MAIN}/core/motion.c ${MAIN}/core/render.c ${MAIN}/screen.c pc.c)
+add_library(brick STATIC ${MAIN}/core/world.c ${MAIN}/core/motion.c ${MAIN}/core/render.c ${MAIN}/core/power.c ${MAIN}/screen.c pc.c)
 target_include_directories(brick PUBLIC ${MAIN} ${MAIN}/core ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(brick PRIVATE ASSET_DIR="${MAIN}/assets")
 target_link_libraries(brick PUBLIC lvgl m)
