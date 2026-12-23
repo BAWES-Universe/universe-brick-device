@@ -331,6 +331,14 @@ static void test_pause_and_choose(void)
     music_select(0);
     music_select(2);
     CHECK(music_track() == 2, "track after away and back");
+
+    /* changing song while one plays starts the new one at once, not after the old one's beat */
+    sound_reset();
+    music_play(0);
+    render(b, beat * 3 / 2);
+    music_select(2);
+    render(b, 64);
+    CHECK(music_level() > .9f, "the new song waited: level %.2f", (double)music_level());
 }
 
 static void test_abuse(void)

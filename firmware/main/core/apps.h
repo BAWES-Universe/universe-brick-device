@@ -54,6 +54,7 @@ typedef struct {
     double woke;
     int bx, by, bw, bh;             /* what was woken */
     float empty_msg;                /* seconds left of "Draw something first" */
+    bool offered;                   /* the sample drawing has had its turn: an empty page stays empty */
 } draw_t;
 
 typedef struct {

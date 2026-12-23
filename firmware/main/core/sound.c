@@ -287,6 +287,7 @@ void sound_render(int16_t *out, int frames, int rate)
     if (song != s_heard_song) {
         s_heard_song = song;
         s_step = 0;
+        s_to_beat = 0;
     }
     const song_t *k = &SONGS[(song & 0xff) % MUSIC_TRACKS];
     const bool playing = atomic_load(&s_playing);

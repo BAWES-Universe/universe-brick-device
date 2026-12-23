@@ -79,6 +79,8 @@ void power_init(power_t *p);
  * At most one change of state per call, so a long stall cannot skip a step.
  */
 panel_cmd_t power_step(power_t *p, uint32_t gap_ms, bool activity);
+/* The screen chip did not take `cmd`: go back a step, so that a wake is tried again. */
+void power_panel_failed(power_t *p, panel_cmd_t cmd);
 static inline bool power_is_awake(const power_t *p) { return p->state == POWER_AWAKE; }
 /*
  * z: gravity across the screen, in g; up_sign: its sign with the screen facing up, 0 unknown,

@@ -110,6 +110,7 @@ void render_add_brick(render_t *r, float fx, float fy, float px, float q, float 
     const float width = floorf(size * (1 + q * .8f) * 2 + .5f) / 2;
     const float height = floorf(size * (1 - q) * 2 + .5f) / 2;
     const float lean = floorf(lean_f * 384 + .5f) / 384;
+    if (width <= 0 || height <= 0) return;     /* too small to see, and drawing it would divide by nothing */
 
     render_op_t op = render_op_new(OP_BRICK, 0, 1);
     op.a = (int16_t)x;

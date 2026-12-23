@@ -6,6 +6,7 @@
 
 #include "motion.h"
 #include "pc.h"
+#include "render_int.h"
 #include "sound.h"
 #include "screen.h"
 #include "world.h"
@@ -746,6 +747,7 @@ static struct {
     uint32_t slept_at, out_at, on_at, lit_at;
     int flushes_at_on, flushes_at_lit;
     bool bad_order;
+    int refuse_out, refuse_on;      /* this many wake commands fail first */
 } board;
 
 static void board_input(screen_in_t *in)
@@ -765,9 +767,11 @@ static void board_light(int percent)
     board.light = percent;
 }
 
-static void board_panel(panel_cmd_t cmd)
+static bool board_panel(panel_cmd_t cmd)
 {
     if (board.light != 0) board.bad_order = true;          /* only ever in the dark */
+    if (cmd == PANEL_SLEEP_OUT && board.refuse_out > 0) { board.refuse_out--; return false; }
+    if (cmd == PANEL_ON && board.refuse_on > 0) { board.refuse_on--; return false; }
     if (cmd == PANEL_SLEEP) {
         board.on = false;
         board.sleeping = true;
@@ -785,6 +789,7 @@ static void board_panel(panel_cmd_t cmd)
         board.on_at = pc_clock();
         board.flushes_at_on = pc_flushes;
     }
+    return true;
 }
 
 static screen_t ps;
@@ -1049,10 +1054,11 @@ static void test_apps_on_lvgl(void)
     }
     world_go(&pw, VIEW_DRAW, SCREEN_C, SCREEN_C);
     pc_run(400);
+    CHECK(!ink[290 * INK_PX + 360], "the stroke's end was inked before it was drawn");
     pc_finger(100, 250, true);  pc_run(40);
     pc_finger(360, 290, true);  pc_run(40);
     pc_finger(360, 290, false); pc_run(100);
-    CHECK(glass_matches() && ink[270 * INK_PX + 230], "a stroke did not reach the glass");
+    CHECK(glass_matches() && ink[290 * INK_PX + 360] == pw.app.draw.color, "a stroke did not reach the glass");
 
     /* the timer ends while the screen sleeps: it lights up on the timer */
     power_up(42);
@@ -1087,6 +1093,29 @@ static void test_apps_on_lvgl(void)
     board.in.face_z = 1;
     pc_run(800);
     check_woke("turned back");
+
+    /* a screen chip that fails a wake command is asked again, and the light stays off until it answers */
+    power_up(46);
+    pc_run(31000);
+    CHECK(ps.power.state == POWER_ASLEEP, "not asleep (%s)", power_name(&ps.power));
+    board.refuse_out = 2;
+    board.refuse_on = 3;
+    board.in.moved = true;
+    pc_run(1500);
+    CHECK(!board.refuse_out && !board.refuse_on, "gave up: %d and %d refusals left", board.refuse_out, board.refuse_on);
+    check_woke("after refusals");
+
+    /* the timer ends in the very frame the Brick is turned on its face: the screen stays lit for it */
+    power_up(47);
+    pw.app.ctl.up_votes = FACE_VOTES_NEEDED;
+    pw.app.focus.left = pw.app.focus.total = 60;
+    pw.app.focus.run = true;
+    pw.app.focus.end_at = 0;
+    ps.power.down_ms = FACE_DOWN_AFTER_MS - 1;
+    board.in.face_z = -1;
+    pc_run(200);
+    CHECK(!pw.app.focus.run && ps.power.face_down && ps.power.state == POWER_AWAKE, "the alarm was lost (%s)",
+          power_name(&ps.power));
 
     /* the chosen light, and the battery */
     power_up(44);

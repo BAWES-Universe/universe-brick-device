@@ -105,6 +105,19 @@ panel_cmd_t power_step(power_t *p, uint32_t gap_ms, bool activity)
     return PANEL_NONE;
 }
 
+void power_panel_failed(power_t *p, panel_cmd_t cmd)
+{
+    if (cmd == PANEL_SLEEP_OUT) {
+        enter(p, POWER_ASLEEP);
+        p->wake_wanted = true;
+    } else if (cmd == PANEL_ON) {
+        enter(p, POWER_WAKING);
+    } else {
+        return;     /* a failed sleep leaves the light off, and waking works from there anyway */
+    }
+    p->brightness = 0;
+}
+
 const char *power_name(const power_t *p)
 {
     static const char *const names[] = { "awake", "dim", "going to sleep", "asleep", "waking" };

@@ -17,3 +17,6 @@ CONFIG_LV_DEF_REFR_PERIOD=16
 CONFIG_APP_REPRODUCIBLE_BUILD=y
 # The first picture is drawn from the main task.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+# The board package reports a failure instead of stopping the program, so that a speaker that
+# cannot start leaves a silent Brick, not one that restarts for ever.
+CONFIG_BSP_ERROR_CHECK=n

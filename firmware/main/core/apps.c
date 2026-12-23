@@ -497,7 +497,8 @@ void apps_enter(world_t *w, view_t view)
     case VIEW_DRAW:
         a->draw.live = a->draw.pen = false;
         a->draw.empty_msg = 0;
-        if (!a->draw.any) ink_sample(w);
+        if (!a->draw.any && !a->draw.offered) ink_sample(w);
+        a->draw.offered = true;
         break;
     case VIEW_PET: a->pet.say = 0; a->pet.food = false; a->pet.q = a->pet.qv = 0; break;
     case VIEW_BUBBLES: bubbles_fill(&a->bubbles); break;
@@ -630,6 +631,14 @@ void world_set_ink(world_t *w, uint8_t *ink)
         }
 }
 
+bool world_load_ink(world_t *w, const uint8_t *data, size_t len)
+{
+    if (!w->app.ink.px || !ink_unpack(data, len, w->app.ink.px)) return false;
+    world_set_ink(w, w->app.ink.px);
+    w->app.draw.offered = true;     /* a kept page is shown as it was left, empty or not */
+    return true;
+}
+
 void world_keep(const world_t *w, kept_t *k)
 {
     const apps_t *a = &w->app;
@@ -680,13 +689,14 @@ size_t ink_pack(const uint8_t *ink, uint8_t *out, size_t room)
 bool ink_unpack(const uint8_t *data, size_t len, uint8_t *ink)
 {
     int at = 0;
-    for (size_t n = 0; n + 3 <= len; n += 3) {
+    size_t n;
+    for (n = 0; n + 3 <= len; n += 3) {
         const int run = data[n] | data[n + 1] << 8;
         if (!run || run > INK_PX * INK_PX - at || data[n + 2] > INK_COLORS) break;
         memset(ink + at, data[n + 2], (size_t)run);
         at += run;
     }
-    if (at == INK_PX * INK_PX && len % 3 == 0) return true;
+    if (at == INK_PX * INK_PX && n == len) return true;    /* every record used, none left over */
     memset(ink, 0, INK_PX * INK_PX);
     return false;
 }

@@ -169,6 +169,12 @@ static void test_draw(void)
     CHECK(ink_unpack(packed, n, back) && !memcmp(ink, back, sizeof ink), "drawing did not come back");
     CHECK(!ink_unpack(packed, n - 1, back) && !inked(back, 80, 250), "a cut-off drawing was taken");
     CHECK(!ink_pack(ink, packed, 6), "packed into too little");
+    /* a whole page followed by one more record is not a drawing */
+    memset(back, 0, sizeof back);
+    const size_t blank = ink_pack(back, packed, sizeof packed);
+    memset(packed + blank, 0, 3);
+    CHECK(blank == 12 && ink_unpack(packed, blank, back) && !ink_unpack(packed, blank + 3, back),
+          "a record too many was taken (%zu)", blank);
 
     world_go(&w, VIEW_HOME, 0, 0);
     world_go(&w, VIEW_DRAW, 0, 0);
@@ -186,6 +192,19 @@ static void test_draw(void)
     CHECK(w.view == VIEW_HOME && w.dozing, "did not doze from Draw");
     world_wake(&w);
     CHECK(w.view == VIEW_DRAW && !w.app.draw.any && !inked(ink, 233, 218), "waking changed the page");
+
+    /* a cleared page stays cleared, on coming back and after a restart */
+    world_go(&w, VIEW_HOME, 0, 0);
+    world_go(&w, VIEW_DRAW, 0, 0);
+    CHECK(!w.app.draw.any && !inked(ink, 233, 218), "the sample came back over a cleared page");
+    const size_t cleared = ink_pack(ink, packed, sizeof packed);
+    world_t again;
+    world_init(&again, SCENE_SUNSET, 0, 7);
+    world_set_ink(&again, ink);
+    CHECK(cleared && world_load_ink(&again, packed, cleared), "a cleared page was not kept");
+    world_go(&again, VIEW_DRAW, 0, 0);
+    CHECK(!again.app.draw.any && !inked(ink, 233, 218), "the sample came back after a restart");
+    CHECK(!world_load_ink(&again, packed, cleared - 1), "a cut-off page was loaded");
 }
 
 static void test_bubbles_pet_controls(void)
@@ -199,6 +218,24 @@ static void test_bubbles_pet_controls(void)
     CHECK(!left, "%d not popped", left);
     run(&w, 1.2f, .016f);
     CHECK(!bb->b[0].gone, "no new sheet");
+
+    /* most of the sheet popped: the bubbles left are all still drawn */
+    static uint16_t bfb[SCREEN_PX * SCREEN_PX], bbg[SCREEN_PX * SCREEN_PX];
+    static render_t br;
+    for (int i = 0; i < bb->n - 5; i++) tap(&w, bb->b[i].x, bb->b[i].y);
+    render_init(&br, bfb, bbg, pc_load_scene);
+    w.wipe_at = -9;
+    render_frame(&br, &w);
+    CHECK(br.nops[br.cur] < MAX_OPS, "the display list is full (%d)", br.nops[br.cur]);
+    for (int i = bb->n - 5; i < bb->n; i++) {
+        const int at = (int)bb->b[i].y * SCREEN_PX + (int)bb->b[i].x;
+        CHECK(!bb->b[i].gone && bfb[at] != bbg[at], "bubble %d vanished", i);
+    }
+
+    /* a Brick too small to have a size is left out */
+    const int before = br.nops[br.cur];
+    render_add_brick(&br, 100, 100, .001f, 0, 0, 0, FACE_OPEN, 0, 0, 0);
+    CHECK(br.nops[br.cur] == before, "a Brick of no size was drawn");
 
     w = in_app(VIEW_PET);
     pet_t *p = &w.app.pet;

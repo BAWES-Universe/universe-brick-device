@@ -183,11 +183,16 @@ static void set_light(int percent)
 }
 
 /* A plain command over the four data lines, the way the panel driver frames them */
-static void panel_send(uint8_t command)
+static bool panel_sent(const char *what, esp_err_t err)
+{
+    if (err != ESP_OK) ESP_LOGW(TAG, "Screen %s failed: %s", what, esp_err_to_name(err));
+    return err == ESP_OK;
+}
+
+static bool panel_send(uint8_t command)
 {
     const int framed = (0x02 << 24) | (command << 8);
-    esp_err_t err = esp_lcd_panel_io_tx_param(s_panel_io, framed, NULL, 0);
-    if (err != ESP_OK) ESP_LOGW(TAG, "Screen command 0x%02x failed: %s", command, esp_err_to_name(err));
+    return panel_sent("command", esp_lcd_panel_io_tx_param(s_panel_io, framed, NULL, 0));
 }
 
 /*
@@ -196,18 +201,21 @@ static void panel_send(uint8_t command)
  * and the board package's start-up commands, which wait 1.2 s. The waits between these commands
  * are kept by power.c.
  */
-static void panel_command(panel_cmd_t cmd)
+static bool panel_command(panel_cmd_t cmd)
 {
     if (cmd == PANEL_SLEEP) {
-        esp_lcd_panel_disp_on_off(s_panel, false);
-        panel_send(LCD_CMD_SLPIN);
+        const bool off = panel_sent("off", esp_lcd_panel_disp_on_off(s_panel, false));
+        const bool in = panel_send(LCD_CMD_SLPIN);
         s_asleep = true;
-    } else if (cmd == PANEL_SLEEP_OUT) {
-        panel_send(LCD_CMD_SLPOUT);
-        s_asleep = false;
-    } else if (cmd == PANEL_ON) {
-        esp_lcd_panel_disp_on_off(s_panel, true);
+        return off && in;
     }
+    if (cmd == PANEL_SLEEP_OUT) {
+        if (!panel_send(LCD_CMD_SLPOUT)) return false;
+        s_asleep = false;
+        return true;
+    }
+    if (cmd == PANEL_ON) return panel_sent("on", esp_lcd_panel_disp_on_off(s_panel, true));
+    return true;
 }
 
 /* Only ever an input. It is set up after start-up, because at reset this pin picks download mode. */
@@ -291,24 +299,25 @@ static bool kept_save(const kept_t *k)
     return true;
 }
 
-/* The drawing, packed. A very busy one does not fit, and then only lasts until the power goes. */
+/* The drawing, packed. A very busy one does not fit: it lasts until the power goes, and the one
+   kept before it stays. */
 #define INK_SAVED_MAX 16000
 
-static void ink_load(uint8_t *ink)
+static void ink_load(world_t *w)
 {
     size_t size = INK_SAVED_MAX;
     uint8_t *packed = heap_caps_malloc(INK_SAVED_MAX, MALLOC_CAP_SPIRAM);
-    if (packed && s_nvs_ok && nvs_get_blob(s_nvs, "ink", packed, &size) == ESP_OK) ink_unpack(packed, size, ink);
+    if (packed && s_nvs_ok && nvs_get_blob(s_nvs, "ink", packed, &size) == ESP_OK) world_load_ink(w, packed, size);
     free(packed);
 }
 
-static void ink_save(const uint8_t *packed, size_t size)
+static bool ink_save(const uint8_t *packed, size_t size)
 {
-    if (!s_nvs_ok) return;
-    esp_err_t err = size ? nvs_set_blob(s_nvs, "ink", packed, size) : nvs_erase_key(s_nvs, "ink");
-    if (err == ESP_ERR_NVS_NOT_FOUND && !size) err = ESP_OK;
+    if (!s_nvs_ok) return false;
+    esp_err_t err = nvs_set_blob(s_nvs, "ink", packed, size);
     if (err == ESP_OK) err = nvs_commit(s_nvs);
     if (err != ESP_OK) ESP_LOGW(TAG, "Could not save the drawing: %s", esp_err_to_name(err));
+    return err == ESP_OK;
 }
 
 /* ------------------------------------------------------------ screen and touch */
@@ -409,9 +418,9 @@ void app_main(void)
     /* without this memory, Draw opens but holds nothing */
     uint8_t *ink = heap_caps_calloc(INK_PX, INK_PX, MALLOC_CAP_SPIRAM);
     uint8_t *ink_packed = heap_caps_malloc(INK_SAVED_MAX, MALLOC_CAP_SPIRAM);
-    if (ink) ink_load(ink);
-    else ESP_LOGE(TAG, "Not enough memory for drawing");
     world_set_ink(&world, ink);
+    if (ink) ink_load(&world);
+    else ESP_LOGE(TAG, "Not enough memory for drawing");
     render_init(&render, fb, bg, load_scene);
     button_start();
     battery_start();
@@ -434,6 +443,7 @@ void app_main(void)
     kept_t want_rest = s_kept;
     int64_t kept_changed = reported, kept_saved = reported, kept_retry_at = 0, battery_at = reported;
     uint32_t ink_saved = world.app.ink.edits;
+    int64_t ink_retry_at = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         const int64_t now = esp_timer_get_time();
@@ -450,14 +460,25 @@ void app_main(void)
         world_keep(&world, &kept);
         /* the drawing is saved on leaving it, and packed while nothing can change it */
         size_t ink_size = 0;
-        const bool ink_due = ink && ink_packed && world.view != VIEW_DRAW && world.app.ink.edits != ink_saved;
+        uint32_t ink_edits = 0;
+        const bool ink_due = ink && ink_packed && world.view != VIEW_DRAW && world.app.ink.edits != ink_saved
+                             && now >= ink_retry_at;
         if (ink_due) {
-            ink_saved = world.app.ink.edits;
-            ink_size = world.app.draw.any ? ink_pack(ink, ink_packed, INK_SAVED_MAX) : 0;
+            ink_edits = world.app.ink.edits;
+            ink_size = ink_pack(ink, ink_packed, INK_SAVED_MAX);    /* a cleared page packs small and is kept too */
         }
         bsp_display_unlock();
 
-        if (ink_due) ink_save(ink_packed, ink_size);
+        if (ink_due) {
+            if (!ink_size) {
+                ESP_LOGW(TAG, "The drawing is too busy to keep: the one saved before stays");
+                ink_saved = ink_edits;
+            } else if (ink_save(ink_packed, ink_size)) {
+                ink_saved = ink_edits;
+            } else {
+                ink_retry_at = now + 10000000;
+            }
+        }
         if (now - battery_at >= 10000000) {
             battery_look();
             battery_at = now;

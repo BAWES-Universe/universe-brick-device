@@ -134,6 +134,8 @@ bool world_background(world_t *w, double clock, float dt);
 bool world_busy(const world_t *w);
 /* The drawing's memory, INK_PX * INK_PX bytes, blank or holding a kept drawing. */
 void world_set_ink(world_t *w, uint8_t *ink);
+/* Puts a kept drawing (ink_pack's bytes) back into the memory given to world_set_ink. */
+bool world_load_ink(world_t *w, const uint8_t *data, size_t len);
 void world_keep(const world_t *w, kept_t *k);       /* what to remember */
 void world_restore(world_t *w, const kept_t *k);    /* after world_init; zeros mean never saved */
 void world_go(world_t *w, view_t view, float x, float y);

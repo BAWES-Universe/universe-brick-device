@@ -2837,7 +2837,7 @@ CONFIG_LV_BUILD_DEMOS=y
 #
 # Board Support Package
 #
-CONFIG_BSP_ERROR_CHECK=y
+# CONFIG_BSP_ERROR_CHECK is not set
 
 #
 # I2C

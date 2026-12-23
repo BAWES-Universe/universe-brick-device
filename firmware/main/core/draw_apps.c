@@ -394,8 +394,10 @@ static void build_bubbles(render_t *r, const world_t *w)
             sprite(r, SPRITE_BUBBLE, x, y, 56);
             continue;
         }
-        arc(r, x, y, 23, 0, TAU_F, 3, 0x1B4259, 1);
-        if (bb->b[i].popped < .2f) arc(r, x, y, 24 + bb->b[i].popped * 90, 0, TAU_F, 3, 0xBDEAFF, 1);
+        /* one op each: as arcs of 16 pieces, a popped sheet would overrun MAX_OPS and lose bubbles */
+        render_add_ellipse(r, OP_RING, x, y, 23, 23, 0x1B4259, 1);
+        const float out = 24 + bb->b[i].popped * 90;
+        if (bb->b[i].popped < .2f) render_add_ellipse(r, OP_RING, x, y, out, out, 0xBDEAFF, 1);
     }
 }
 

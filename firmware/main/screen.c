@@ -101,18 +101,21 @@ static void frame(lv_timer_t *timer)
     s->power.bright = s->world->app.ctl.bright;
     if (in.button && was != POWER_AWAKE) s->button_swallowed = true;
 
-    if (turned > 0) power_sleep_now(&s->power);
-    const panel_cmd_t cmd = power_step(&s->power, gap, activity && turned <= 0);
+    /* A timer that ends in the very frame it is turned over still lights the screen: it rings only once. */
+    const bool turn_off = turned > 0 && !alarm;
+    if (turn_off) power_sleep_now(&s->power);
+    const panel_cmd_t cmd = power_step(&s->power, gap, activity && !turn_off);
 
-    if (was == POWER_AWAKE && s->power.state != POWER_AWAKE) world_doze(s->world);
-    if (was != POWER_AWAKE && s->power.state == POWER_AWAKE) world_wake(s->world);
     /* the light is zero before the screen goes off, and again before it comes back on */
     if (cmd == PANEL_SLEEP) light(s, 0);
     if (cmd == PANEL_ON) {
         s->lit = -1;
         light(s, 0);
     }
-    if (cmd != PANEL_NONE && s->board.panel) s->board.panel(cmd);
+    const bool refused = cmd != PANEL_NONE && s->board.panel && !s->board.panel(cmd);
+    if (refused) power_panel_failed(&s->power, cmd);
+    if (was == POWER_AWAKE && s->power.state != POWER_AWAKE) world_doze(s->world);
+    if (was != POWER_AWAKE && s->power.state == POWER_AWAKE) world_wake(s->world);
     if (cmd == PANEL_SLEEP) lv_timer_set_period(s->timer, SCREEN_ASLEEP_FRAME_MS);
     if (cmd == PANEL_SLEEP_OUT) lv_timer_set_period(s->timer, SCREEN_FRAME_MS);
 
@@ -121,7 +124,7 @@ static void frame(lv_timer_t *timer)
         world_set_level(s->world, in.level_x, in.level_y);
         if (in.shaken && was == POWER_AWAKE) world_shake(s->world);
         world_button(s->world, in.button && !s->button_swallowed, in.seconds);
-        if (cmd == PANEL_ON) {
+        if (cmd == PANEL_ON && !refused) {
             /* the whole picture, in a new place, before any light */
             nudge(s);
             render_reset(s->render);

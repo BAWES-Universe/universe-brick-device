@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "lvgl.h"
@@ -30,7 +31,7 @@ typedef struct {
 typedef struct {
     void (*input)(screen_in_t *in);
     void (*brightness)(int percent);
-    void (*panel)(panel_cmd_t cmd);
+    bool (*panel)(panel_cmd_t cmd);     /* false: the screen chip did not take it */
 } screen_board_t;
 
 typedef struct {
