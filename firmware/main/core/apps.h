@@ -44,6 +44,7 @@ typedef struct {
     uint8_t *px;                    /* INK_PX * INK_PX, or NULL: then drawing is off */
     int16_t x0, y0, x1, y1;         /* changed since last shown; empty if x0 > x1 */
     uint32_t edits;                 /* goes up with every change */
+    uint32_t left_at;               /* edits when Draw was last left or dozed: this much is to be kept */
 } ink_t;
 
 typedef struct {

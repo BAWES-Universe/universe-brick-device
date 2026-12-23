@@ -188,9 +188,14 @@ static void test_draw(void)
 
     /* sleeping and waking leaves the page as it was, cleared included */
     tap(&w, SCREEN_C - 140, 352);
+    const uint32_t unkept = w.app.ink.left_at;
+    CHECK(w.app.ink.edits > unkept, "nothing new to keep (%u)", (unsigned)unkept);
     world_doze(&w);
     CHECK(w.view == VIEW_HOME && w.dozing, "did not doze from Draw");
     world_wake(&w);
+    /* the request to keep it outlasts a doze that is over at once */
+    CHECK(w.app.ink.left_at == w.app.ink.edits, "a short doze was not noted (%u of %u)",
+          (unsigned)w.app.ink.left_at, (unsigned)w.app.ink.edits);
     CHECK(w.view == VIEW_DRAW && !w.app.draw.any && !inked(ink, 233, 218), "waking changed the page");
 
     /* a cleared page stays cleared, on coming back and after a restart */

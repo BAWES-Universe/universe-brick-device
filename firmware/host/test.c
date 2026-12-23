@@ -1132,6 +1132,8 @@ static void test_apps_on_lvgl(void)
     pc_run(600);
     CHECK(ps.power.face_down && ps.power.state == POWER_AWAKE, "turning it over lost the alarm (%s)",
           power_name(&ps.power));
+    CHECK(!ps.alarm_due, "the alarm is still due after the wake");
+    check_woke("a timer, then face down");
 
     /* the chosen light, and the battery */
     power_up(44);

@@ -462,8 +462,7 @@ void app_main(void)
            asleep loses nothing. It is packed while nothing can change it. */
         size_t ink_size = 0;
         uint32_t ink_edits = 0;
-        const bool ink_due = ink && ink_packed && world.view != VIEW_DRAW && world.app.ink.edits != ink_saved
-                             && now >= ink_retry_at;
+        const bool ink_due = ink && ink_packed && world.app.ink.left_at > ink_saved && now >= ink_retry_at;
         if (ink_due) {
             ink_edits = world.app.ink.edits;
             ink_size = ink_pack(ink, ink_packed, INK_SAVED_MAX);    /* a cleared page packs small and is kept too */
