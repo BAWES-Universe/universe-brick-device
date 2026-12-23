@@ -36,7 +36,7 @@ This is the start of a [Universe](https://universe.bawes.net) Brick you can carr
 > [!IMPORTANT]
 > **Early days.** The Brick has **no Wi-Fi, no talking, no sound and no link to your Universe account** yet.
 >
-> Version 0.1.0 has run on a real board (23 December 2026): it starts cleanly and the home screen draws about 57 frames a second, with about 198 KB of internal memory and 7.5 MB of PSRAM free. The code here is **0.1.1**, with small fixes, and has **not been on a board yet**.
+> Version 0.1.0 has run on a real board (23 December 2026): it starts cleanly and the home screen draws about 57 frames a second, with about 198 KB of internal memory and 7.5 MB of PSRAM free. The code here is **0.1.1**, with small fixes. It has not been on a board by itself; the next version, built on it, is being tried on one now.
 
 ![Night scene, the Brick being petted, the app ring and Flappy Brick](docs/images/screens.png)
 
@@ -87,14 +87,21 @@ It usually shows up as `COM3` or similar on Windows (check Device Manager), `/de
 ### 4. Back up the whole board, and check the copy
 
 > [!WARNING]
-> Step 5 **removes everything on the board**: the software it came with and all its settings, including saved Wi-Fi. Do not go on until this step says the copy matches.
+> Step 5 **removes everything on the board**: the software it came with and all its settings, including saved Wi-Fi. Do not go on until the copy is the full size and matches.
+
+Do this once, before the first install. If an older `stock-backup.bin` is in the folder, move it away first, so a failed copy cannot pass for a new one. Run the three commands one at a time and **stop at any error**.
 
 ```sh
 python -m esptool --chip esp32s3 -p PORT -b 460800 --after no_reset read_flash 0 0x2000000 stock-backup.bin
+python -c "import os; n = os.path.getsize('stock-backup.bin'); print(n, 'full size' if n == 33554432 else 'WRONG SIZE, do not go on')"
 python -m esptool --chip esp32s3 -p PORT -b 460800 --after no_reset verify_flash 0 stock-backup.bin
 ```
 
-The first command copies all 32 MB, which takes several minutes. The second compares the copy with the board and must end with `verify OK`. `--after no_reset` keeps the board from starting up in between and changing its own memory. Keep the file somewhere safe and private: it can hold your Wi-Fi password.
+1. The first copies all 32 MB, which takes several minutes.
+2. The second must say `33554432 full size`.
+3. The third compares the copy with the board and must end with `verify OK`.
+
+`--after no_reset` keeps the board from starting up in between and changing its own memory. Keep the file somewhere safe and private: it can hold your Wi-Fi password.
 
 ### 5. Erase the board and install
 
