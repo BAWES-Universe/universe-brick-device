@@ -51,7 +51,7 @@ This is the start of a [Universe](https://universe.bawes.net) Brick you can carr
 | Tilt the board | Slides your way |
 | Shake the board | Gets dizzy (in most apps, a shake takes you home) |
 | Swipe sideways, away from the Brick | Moves to another scene: Sunset, Night, Rain, Black |
-| Swipe up, or press **BOOT** | Opens the app ring (in an app, **BOOT** goes back to it) |
+| Swipe up, or press **BOOT** | Opens the app ring. In an app, **BOOT** goes back to the ring, and on the ring it goes home |
 | On the home screen, swipe down, starting beside the Brick | Shows brightness, volume, quiet mode and the battery level (swipe up to close) |
 | Leave it alone for 20 seconds | Dims and dozes off, and 10 seconds later the screen turns off |
 | Touch it, press **BOOT** or pick it up | Wakes up |
