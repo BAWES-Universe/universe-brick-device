@@ -82,24 +82,27 @@ It usually shows up as `COM3` or similar on Windows (check Device Manager), `/de
 
 If nothing shows up, turn the board off, hold **BOOT**, and plug the cable in while holding it.
 
-### 4. Back up the whole board first
+### 4. Back up the whole board, and check the copy
 
 > [!WARNING]
-> Installing this **replaces the software the board came with and wipes its settings, including saved Wi-Fi**. Copy all 32 MB first. It takes several minutes.
+> Step 5 **removes everything on the board**: the software it came with and all its settings, including saved Wi-Fi. Do not go on until this step says the copy matches.
 
 ```sh
-python -m esptool --chip esp32s3 -p PORT -b 460800 read_flash 0 0x2000000 stock-backup.bin
+python -m esptool --chip esp32s3 -p PORT -b 460800 --after no_reset read_flash 0 0x2000000 stock-backup.bin
+python -m esptool --chip esp32s3 -p PORT -b 460800 --after no_reset verify_flash 0 stock-backup.bin
 ```
 
-Check that `stock-backup.bin` is exactly 33,554,432 bytes. Keep it private: it can hold your Wi-Fi password.
+The first command copies all 32 MB, which takes several minutes. The second compares the copy with the board and must end with `verify OK`. `--after no_reset` keeps the board from starting up in between and changing its own memory. Keep the file somewhere safe and private: it can hold your Wi-Fi password.
 
-### 5. Build and install
+### 5. Erase the board and install
 
 ```sh
 idf.py set-target esp32s3
 idf.py build
-idf.py -p PORT flash monitor
+idf.py -p PORT erase-flash flash monitor
 ```
+
+`erase-flash` removes everything on the board, so run this only after step 4. To update a Brick later, use `idf.py -p PORT flash monitor` to keep its scene and best score.
 
 The first build downloads the board's libraries, so it needs internet. `monitor` shows what the board prints; press `Ctrl+]` to leave.
 

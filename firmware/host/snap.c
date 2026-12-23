@@ -25,15 +25,18 @@ static void save(const char *name, const world_t *w)
         perror(path);
         exit(1);
     }
-    fprintf(f, "P6\n%d %d\n255\n", SCREEN_PX, SCREEN_PX);
+    bool ok = fprintf(f, "P6\n%d %d\n255\n", SCREEN_PX, SCREEN_PX) > 0;
     for (int i = 0; i < SCREEN_PX * SCREEN_PX; i++) {
         const uint16_t c = fb[i];
         const unsigned red = c >> 11, green = (c >> 5) & 63, blue = c & 31;
         const unsigned char rgb[3] = { (unsigned char)(red << 3 | red >> 2), (unsigned char)(green << 2 | green >> 4),
                                        (unsigned char)(blue << 3 | blue >> 2) };
-        fwrite(rgb, 1, 3, f);
+        ok = ok && fwrite(rgb, 1, 3, f) == 3;
     }
-    fclose(f);
+    if (fclose(f) != 0 || !ok) {
+        fprintf(stderr, "could not write %s\n", path);
+        exit(1);
+    }
 }
 
 /* a resting world at clock time `now`, stepped once so the pose is worked out */

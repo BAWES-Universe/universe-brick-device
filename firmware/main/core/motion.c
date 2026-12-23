@@ -11,7 +11,8 @@ bool motion_feed(motion_t *m, float ax, float ay, float az, float dt)
 {
     if (!isfinite(ax) || !isfinite(ay) || !isfinite(az)) return false;
     if (!(dt > 0)) return false;
-    if (dt > .1f) dt = .1f;
+    const float elapsed = dt;      /* the shake timers count real time, also over missed readings */
+    if (dt > .1f) dt = .1f;        /* the filters take one gentle step */
 
     if (!m->started) {
         m->started = true;
@@ -39,8 +40,8 @@ bool motion_feed(motion_t *m, float ax, float ay, float az, float dt)
     m->gx += hx * kg;
     m->gy += hy * kg;
     m->gz += hz * kg;
-    m->since_jolt += dt;
-    if (m->cooldown > 0) m->cooldown -= dt;
+    m->since_jolt += elapsed;
+    if (m->cooldown > 0) m->cooldown -= elapsed;
     if (m->since_jolt > .5f) m->jolts = 0;
 
     if (sqrtf(hx * hx + hy * hy + hz * hz) > SHAKE_G

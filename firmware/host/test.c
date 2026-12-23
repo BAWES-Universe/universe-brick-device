@@ -408,6 +408,12 @@ static void test_motion(void)
     feed(&m, 2, flat, &t);
     CHECK(feed(&m, 10, walking, &t) == 0, "walking read as a shake");
     CHECK(feed(&m, 1.5f, shaking, &t) == 1, "a shake should be seen once");
+    /* jolts a second apart, as after missed sensor readings, are not one shake */
+    motion_init(&m);
+    motion_feed(&m, 0, 0, 1, .01f);
+    bool slow = false;
+    for (int i = 0; i < 6; i++) slow |= motion_feed(&m, i % 2 ? -1.0f : 1.0f, 0, 1, 1.0f);
+    CHECK(!slow, "jolts a second apart read as a shake");
     CHECK(!motion_feed(&m, NAN, 0, 1, .01f) && isfinite(m.tilt_x), "bad reading got through");
     CHECK(!motion_feed(&m, 0, 0, 1, 0) && !motion_feed(&m, 0, 0, 1, NAN), "bad time got through");
 }

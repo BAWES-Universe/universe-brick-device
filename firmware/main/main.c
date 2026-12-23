@@ -150,12 +150,15 @@ static void settings_load(void)
     nvs_get_u32(s_nvs, "best", &s_saved_best);
 }
 
-static void best_save(uint32_t best)
+static bool best_save(uint32_t best)
 {
-    s_saved_best = best;           /* one try per new best, whether or not the write works */
-    if (!s_nvs_ok) return;
-    if (nvs_set_u32(s_nvs, "best", best) != ESP_OK || nvs_commit(s_nvs) != ESP_OK)
+    if (!s_nvs_ok) return false;
+    if (nvs_set_u32(s_nvs, "best", best) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) {
         ESP_LOGW(TAG, "Could not save the best score");
+        return false;
+    }
+    s_saved_best = best;
+    return true;
 }
 
 static void settings_save(uint8_t scene, uint8_t color)
@@ -265,7 +268,7 @@ void app_main(void)
     render_init(&render, fb, bg, load_scene);
     button_start();
 
-    ESP_ERROR_CHECK(bsp_display_lock(0));
+    while (bsp_display_lock(100) != ESP_OK) { }   /* the screen task may be drawing */
     screen_start(&screen, lv_screen_active(), &world, &render, before_frame);
     bsp_display_unlock();
 
@@ -276,6 +279,7 @@ void app_main(void)
     int64_t reported = esp_timer_get_time();
     uint8_t want_scene = (uint8_t)world.scene, want_color = (uint8_t)world.color;
     int64_t changed = reported;
+    int64_t best_retry_at = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         const int64_t now = esp_timer_get_time();
@@ -299,7 +303,9 @@ void app_main(void)
             changed = now;
         }
 
-        if (round_over && best > s_saved_best) best_save(best);
+        /* a failed save is tried again, but not on every pass */
+        if (round_over && best > s_saved_best && now >= best_retry_at && !best_save(best))
+            best_retry_at = now + 10000000;
 
         if (report) {
             const float seconds = (float)(now - reported) / 1e6f;

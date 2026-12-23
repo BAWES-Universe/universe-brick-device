@@ -61,7 +61,10 @@ const moments = [
     }, [scene, now, set]);
 
     const ppm = fs.readFileSync(path.join(ppmDir, name + '.ppm'));
-    const body = ppm.subarray(ppm.indexOf('255\n') + 4);
+    const header = 'P6\n466 466\n255\n';
+    const body = ppm.subarray(header.length);
+    if (ppm.toString('latin1', 0, header.length) !== header || body.length !== 466 * 466 * 3)
+      throw new Error(`${name}.ppm is not a complete 466x466 picture`);
     const [device, pair] = await page.evaluate(async ([rgb, mockUrl]) => {
       const bytes = Uint8Array.from(atob(rgb), c => c.charCodeAt(0));
       const dev = document.createElement('canvas'); dev.width = dev.height = 466;
