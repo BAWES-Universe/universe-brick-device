@@ -10,7 +10,7 @@
 <p align="center">Your Brick, alive on a round touchscreen you can hold.</p>
 
 <p align="center">
-  <img src="docs/images/brick.webp" alt="The Brick being poked and flung, changing scenes and playing Flappy Brick" width="400">
+  <img src="docs/images/brick.webp" alt="The Brick being poked, petted and flung, then its app ring with Bubble wrap, Balance, Music, Pet, Draw and Flappy Brick" width="400">
   <br>
   <sub>Drawn on a PC by the firmware's own drawing code.</sub>
 </p>
@@ -31,14 +31,14 @@
   <a href="#get-the-board"><img src="https://img.shields.io/badge/Get%20the%20board-14121E?style=for-the-badge" alt="Get the board"></a>
 </p>
 
-This is the start of a [Universe](https://universe.bawes.net) Brick you can carry: a small companion that lives on its own screen, reacts to your finger and has a game built in.
+This is the start of a [Universe](https://universe.bawes.net) Brick you can carry: a small companion that lives on its own screen, reacts to your finger, and has eight little apps with sound and music built in.
 
 > [!IMPORTANT]
-> **Early days.** The Brick has **no Wi-Fi, no talking, no sound and no link to your Universe account** yet.
+> **Early days.** The Brick has **no Wi-Fi, no talking and no link to your Universe account** yet.
 >
-> Version 0.1.0 has run on a real board (23 December 2026): it starts cleanly and the home screen draws about 57 frames a second, with about 198 KB of internal memory and 7.5 MB of PSRAM free. The code here is **0.1.1**, with small fixes. It has not been on a board by itself; the next version, built on it, is being tried on one now.
+> The code here is **0.3.0**. It went onto a real board on 23 December 2026: it runs without errors, the home screen draws about 57 frames a second and the speaker starts. Not yet checked by hand: waking from sleep, which way tilting slides things, and how loud it is.
 
-![Night scene, the Brick being petted, the app ring and Flappy Brick](docs/images/screens.png)
+![The Brick at home, the app ring, Bubble wrap, Balance, Music, Pet, Draw and Flappy Brick](docs/images/screens.png)
 
 ## What it does today
 
@@ -49,11 +49,28 @@ This is the start of a [Universe](https://universe.bawes.net) Brick you can carr
 | Rub it fast, back and forth | Is tickled |
 | Drag it and let go | Flies and bounces around the screen |
 | Tilt the board | Slides your way |
-| Shake the board | Gets dizzy |
+| Shake the board | Gets dizzy (in most apps, a shake takes you home) |
 | Swipe sideways, away from the Brick | Moves to another scene: Sunset, Night, Rain, Black |
-| Swipe up, or press **BOOT** | Opens the app ring, with **Flappy Brick** on it |
+| Swipe up, or press **BOOT** | Opens the app ring (in an app, **BOOT** goes back to it) |
+| Swipe down | Shows brightness, volume, quiet mode and the battery level |
+| Leave it alone for 20 seconds | Dims and dozes off, and 10 seconds later the screen turns off |
+| Touch it, press **BOOT** or pick it up | Wakes up |
+| Turn it on its face | Sleeps at once, after it has learned which way is up (touch it twice while it lies flat) |
 
-Your scene and best score are kept when you restart.
+### Eight apps on the ring
+
+| App | What you do |
+|---|---|
+| Balance | Tilt the board to hold the ball in the middle |
+| Draw | Draw something, then wake it up and watch it come alive |
+| Music | Play three original tunes |
+| Calculator | Add, subtract, multiply and divide |
+| Focus | Set a timer on the rim; the screen wakes when it ends |
+| Pet | Feed it, play with it, wash it |
+| Flappy Brick | Tap to fly between the walls |
+| Bubble wrap | Pop them all |
+
+Your scene, best scores, drawing, pet and settings are kept when you restart.
 
 ## Get the board
 
@@ -111,7 +128,7 @@ idf.py build
 idf.py -p PORT erase-flash flash monitor
 ```
 
-`erase-flash` removes everything on the board, so run this only after step 4. To update a Brick later, use `idf.py -p PORT flash monitor` to keep its scene and best score.
+`erase-flash` removes everything on the board, so run this only after step 4. To update a Brick later, use `idf.py -p PORT flash monitor` to keep its settings, scores and drawing.
 
 The first build downloads the board's libraries, so it needs internet. `monitor` shows what the board prints; press `Ctrl+]` to leave.
 
@@ -133,23 +150,26 @@ The first people to run this on their own boards will teach us the most. [Open a
 
 - Does the picture appear, and do the colours look right?
 - When you tip the board, does the Brick slide the right way? The direction is not confirmed yet (`firmware/main/core/motion.h`).
-- How smooth are the game and the rainy scene? The monitor prints frames per second and free memory every 5 seconds.
+- Does the screen sleep and wake when you expect?
+- Is the sound clear and loud enough?
+- How smooth are the game, the Music screen and the rainy scene? The monitor prints frames per second and free memory every 5 seconds.
 
 ## Work on it without a board
 
-The movement, game and drawing are plain C, so they run on a PC. After one `idf.py build` (which downloads LVGL):
+The movement, apps, sound and drawing are plain C, so they run on a PC. After one `idf.py build` (which downloads LVGL):
 
 ```sh
 cmake -S host -B build-host && cmake --build build-host -j
 ./build-host/brick_test
+./build-host/test_sound
 ```
 
 | Folder | What is in it |
 |---|---|
-| `firmware/main/core/` | The Brick: movement and game, tilt and shake, drawing |
+| `firmware/main/core/` | The Brick and its apps: movement, tilt and shake, sleep, drawing, sound |
 | `firmware/main/` | The screen and board code |
 | `firmware/host/` | The PC tests and picture maker |
-| `firmware/tools/` | Scripts that made the art from the design mock, and the font |
+| `firmware/tools/` | Scripts that made the art, icons and text from the design mock, and the font |
 
 Changes come in as pull requests to `main`. CI builds the firmware and runs the tests on each one, and keeps the built image (`brick-merged.bin`) with the run.
 
