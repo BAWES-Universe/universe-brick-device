@@ -372,10 +372,12 @@ static bool read_seats(link_t *l, const cJSON *o)
         b.n++;
     }
     b.more = (uint8_t)(more > 255 ? 255 : more);
-    /* the one in front stays in front; if it was taken off, the one now in its place does */
+    /* the one in front stays in front; with no list yet (its record did not read), the one last
+     * kept; if it was taken off, the one now in its place does */
     b.front = l->b.front < b.n ? l->b.front : b.n ? (uint8_t)(b.n - 1) : 0;
-    for (int i = 0; l->b.front < l->b.n && i < b.n; i++)
-        if (!strcmp(b.brick[i].seat, l->b.brick[l->b.front].seat)) b.front = (uint8_t)i;
+    const char *want = l->b.front < l->b.n ? l->b.brick[l->b.front].seat : l->kept_front;
+    for (int i = 0; want[0] && i < b.n; i++)
+        if (!strcmp(b.brick[i].seat, want)) b.front = (uint8_t)i;
     if (memcmp(&b, &l->b, sizeof b) || l->v.n != b.n) {
         l->b = b;
         keep_bricks(l);

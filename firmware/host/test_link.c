@@ -658,6 +658,19 @@ static void singles(void)
     link_request(&b.l, LINKREQ_FRONT | LINKREQ_SEEN(v->bricks_rev), 1);
     CHECK(v->front == 1, "a swipe over this list: %d", v->front);
 
+    /* the list's record lost, the one in front kept: the new list brings the same one forward */
+    link_up(&b, &g, 3, 5);
+    link_request(&b.l, LINKREQ_FRONT, 1);
+    run(&b, &g, 30);
+    char chosen[LINK_ID_ROOM];
+    memcpy(chosen, b.nv_front, sizeof chosen);
+    CHECK(chosen[0] && !strcmp(chosen, b.nv_b.brick[1].seat), "the second one is kept in front");
+    b.has_b = false;
+    boot(&b);
+    run(&b, &g, 30);
+    v = link_view(&b.l);
+    CHECK(v->linked && v->n == 3 && v->front == 1 && !strcmp(b.nv_front, chosen), "front lost: %d of %d", v->front, v->n);
+
     /* a new list while a swipe waits to be kept: what is kept agrees with what is shown */
     link_up(&b, &g, 3, 5);
     v = link_view(&b.l);
