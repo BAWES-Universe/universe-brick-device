@@ -111,14 +111,19 @@ static bool own_network(httpd_req_t *req)
     return false;
 }
 
+/* The header's value, or false when it is not there or too long to be one of ours. */
+static bool header(httpd_req_t *req, const char *name, char *value, size_t room)
+{
+    const size_t len = httpd_req_get_hdr_value_len(req, name);
+    return len && len < room && httpd_req_get_hdr_value_str(req, name, value, room) == ESP_OK;
+}
+
 /* A header that must be exactly this, or (when optional) not there at all. */
 static bool header_is(httpd_req_t *req, const char *name, const char *want, bool optional)
 {
-    const size_t len = httpd_req_get_hdr_value_len(req, name);
-    if (!len) return optional;
+    if (!httpd_req_get_hdr_value_len(req, name)) return optional;
     char value[64];
-    return len < sizeof value && httpd_req_get_hdr_value_str(req, name, value, sizeof value) == ESP_OK
-           && !strncmp(value, want, strlen(want));
+    return header(req, name, value, sizeof value) && portal_header_exact(value, want);
 }
 
 static esp_err_t send_json(httpd_req_t *req, const char *json)
@@ -156,8 +161,9 @@ static esp_err_t networks(httpd_req_t *req)
 static esp_err_t connect_to(httpd_req_t *req)
 {
     char body[PORTAL_BODY_MAX + 1];
+    char type[64];
     if (!req->content_len || req->content_len > PORTAL_BODY_MAX
-        || !header_is(req, "Content-Type", "application/x-www-form-urlencoded", false))
+        || !header(req, "Content-Type", type, sizeof type) || !portal_form_type(type))
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad request");
     size_t got = 0;
     while (got < req->content_len) {

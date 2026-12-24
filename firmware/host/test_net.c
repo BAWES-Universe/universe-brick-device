@@ -427,6 +427,14 @@ static void test_names_and_routes(void)
           && portal_route("/connect", true) == ROUTE_CONNECT && portal_route("/scan", true) == ROUTE_SCAN, "routes");
     CHECK(portal_route("/connect", false) == ROUTE_REDIRECT && portal_route("/", true) == ROUTE_REDIRECT, "wrong method");
 
+    CHECK(portal_header_exact("http://192.168.4.1", "http://192.168.4.1"), "our own page refused");
+    CHECK(!portal_header_exact("http://192.168.4.1.example.org", "http://192.168.4.1")
+          && !portal_header_exact("192.168.4.10", "192.168.4.1") && !portal_header_exact("192.168.4", "192.168.4.1"),
+          "a header that only starts like ours is taken");
+    CHECK(portal_form_type("application/x-www-form-urlencoded")
+          && portal_form_type("application/x-www-form-urlencoded;charset=UTF-8")
+          && !portal_form_type("application/x-www-form-urlencodedx") && !portal_form_type("text/plain"), "form type");
+
     char text[64];
     CHECK(portal_wifi_text("Brick-7F3K", "abcd2345", text, sizeof text)
           && !strcmp(text, "WIFI:T:WPA;S:Brick-7F3K;P:abcd2345;;"), "code text %s", text);

@@ -268,3 +268,13 @@ bool portal_wifi_text(const char *name, const char *pass, char *out, size_t room
     out[n] = 0;
     return true;
 }
+
+bool portal_header_exact(const char *value, const char *want) { return !strcmp(value, want); }
+
+bool portal_form_type(const char *value)
+{
+    static const char form[] = "application/x-www-form-urlencoded";
+    if (strncmp(value, form, sizeof form - 1)) return false;
+    const char after = value[sizeof form - 1];
+    return !after || after == ';' || after == ' ';
+}

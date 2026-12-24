@@ -39,6 +39,11 @@ size_t portal_networks_json(const portal_net_t *list, int n, char *out, size_t r
  */
 size_t portal_dns(const uint8_t *q, size_t len, uint8_t *out, size_t room, const uint8_t ip[4]);
 
+/* A request header such as Host or Origin: the whole value, never only its start. */
+bool portal_header_exact(const char *value, const char *want);
+/* A Content-Type naming a posted form, with or without something after it. */
+bool portal_form_type(const char *value);
+
 typedef enum { ROUTE_PAGE, ROUTE_NETWORKS, ROUTE_STATUS, ROUTE_CONNECT, ROUTE_SCAN, ROUTE_REDIRECT } route_t;
 /* post: the method is POST. Anything unknown, such as a phone's "am I online" address, is sent to the page. */
 route_t portal_route(const char *uri, bool post);
