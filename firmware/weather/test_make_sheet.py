@@ -12,7 +12,8 @@ import time
 import make_sheet
 
 SEEN = []
-MODE = {"fail": set(), "refuse": False}
+MODE = {"fail": set(), "refuse": False, "state": None}
+WRITTEN = []   # how many cities were on record as asked when each request arrived
 
 
 class Met(http.server.BaseHTTPRequestHandler):
@@ -22,6 +23,8 @@ class Met(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         lat = self.path.split("lat=")[1].split("&")[0]
         SEEN.append((time.time(), self.path, self.headers.get("User-Agent"), self.headers.get("If-Modified-Since")))
+        if MODE["state"].exists():
+            WRITTEN.append(sum("asked" in c for c in json.loads(MODE["state"].read_text()).values()))
         if MODE["refuse"]:
             self.send_response(429)
             self.end_headers()
@@ -66,6 +69,9 @@ def main():
                                                      "next_1_hours": {"summary": {"symbol_code": "fog"}}}}
             for t in temperatures]}})
     assert [h[1] for h in make_sheet.hours_of(answer(None, "7", float("nan"), 7))] == [7]
+    broken = json.loads(answer(1, 2, 3, 4))["properties"]["timeseries"]
+    del broken[0]["data"]["instant"], broken[1]["data"]["next_1_hours"]["summary"], broken[2]["data"]
+    assert [h[1] for h in make_sheet.hours_of(json.dumps({"properties": {"timeseries": broken}}))] == [4]
     try:
         make_sheet.hours_of(answer(None))
         raise AssertionError("an answer with no temperature was taken")
@@ -76,6 +82,7 @@ def main():
     here = pathlib.Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
+        MODE["state"] = tmp / "state.json"
         (tmp / "cities.txt").write_text("# test\n30|A|X/A|29.37|47.98|KUWAIT|SEA|1\n3|B|X/B|-6.123456|7|TOWN|GRASS|0\n"
                                         "31|C|X/C|50.5|1|TOWN|GRASS|0\n")
 
@@ -102,6 +109,7 @@ def main():
         assert lines[1:] == ["30 -7 snow", "3 -7 snow", "31 -7 snow"], lines
         assert all(s[2] == make_sheet.AGENT and "@" not in s[2] for s in SEEN)
         assert "lat=-6.1235&lon=7.0000" in SEEN[1][1], SEEN[1][1]
+        assert WRITTEN == [1, 2, 3], WRITTEN            # each try is on record before it is made
         assert min(b[0] - a[0] for a, b in zip(SEEN, SEEN[1:])) >= make_sheet.GAP_S - .01
 
         r, sheet = run()                                # too soon: nothing is asked, the sheet is remade

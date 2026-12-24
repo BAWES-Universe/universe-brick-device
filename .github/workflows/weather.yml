@@ -13,6 +13,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   sheet:
+    # one branch only: a run elsewhere would not see the record of what was asked, and ask again
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -22,14 +24,14 @@ jobs:
       - uses: actions/cache/restore@v5
         with:
           path: state.json
-          key: weather-state-${{ github.run_id }}
+          key: weather-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: weather-state-
       - run: python3 firmware/weather/make_sheet.py
       - uses: actions/cache/save@v5
         if: always()
         with:
           path: state.json
-          key: weather-state-${{ github.run_id }}
+          key: weather-state-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-pages-artifact@v5
         with:
           path: public
@@ -60,7 +62,8 @@ jobs:
         run: |
           workflow="repos/$GITHUB_REPOSITORY/actions/workflows/weather.yml"
           # switched off by a person while this ran: it stays off
-          if [ "$(gh api "$workflow" --jq .state)" != disabled_manually ]; then
+          state=$(gh api "$workflow" --jq .state)    # if this fails, so does the step: nothing is enabled
+          if [ "$state" != disabled_manually ]; then
             gh api -X PUT "$workflow/enable"
           fi
       # A commit a month, on a branch of its own: main may only be changed by a pull request.

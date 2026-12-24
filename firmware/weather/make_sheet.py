@@ -65,12 +65,10 @@ def hours_of(body):
     """The first HOURS of a forecast as [seconds, degrees, symbol]."""
     out = []
     for step in json.loads(body)["properties"]["timeseries"]:
-        data = step["data"]
-        span = data.get("next_1_hours") or data.get("next_6_hours")
-        if not span:
-            continue
-        degrees = data["instant"]["details"].get("air_temperature")
-        symbol = span["summary"]["symbol_code"]
+        data = step.get("data") or {}
+        span = data.get("next_1_hours") or data.get("next_6_hours") or {}
+        degrees = ((data.get("instant") or {}).get("details") or {}).get("air_temperature")
+        symbol = (span.get("summary") or {}).get("symbol_code")
         # a step without a real number or a sky is left out: kept, it would stop the whole sheet
         if not isinstance(degrees, (int, float)) or not math.isfinite(degrees) or not isinstance(symbol, str):
             continue
@@ -122,6 +120,13 @@ def line(number, known, now):
     return f"{number} {degrees} {word(symbol, degrees)}"
 
 
+def keep(path, state):
+    """Writes what is kept between runs, whole or not at all."""
+    part = pathlib.Path(f"{path}.part")
+    part.write_text(json.dumps(state, separators=(",", ":")))
+    part.replace(path)
+
+
 def main():
     here = pathlib.Path(__file__).resolve().parent
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -145,6 +150,7 @@ def main():
             continue
         asked += 1
         known = state[str(number)] = {**known, "asked": now}      # a failed try counts too
+        keep(args.state, state)                                   # before asking: a stopped run remembers it
         try:
             state[str(number)] = {**ask(args.api, lat, lon, known), "asked": now}
         except urllib.error.HTTPError as error:
@@ -161,7 +167,7 @@ def main():
     now = time.time()
     lines = [s for number, _, _ in cities(args.cities) if (s := line(number, state.get(str(number), {}), now))]
     sheet = f"brick-weather 1 {int(now)}\n" + "".join(s + "\n" for s in lines)
-    pathlib.Path(args.state).write_text(json.dumps(state, separators=(",", ":")))
+    keep(args.state, state)
     if len(sheet.encode()) > SHEET_MAX:
         sys.exit(f"the sheet is {len(sheet)} bytes, more than the device takes")
     out = pathlib.Path(args.out)
