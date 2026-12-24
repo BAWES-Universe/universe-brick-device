@@ -9,6 +9,7 @@ static uint32_t s_ms;
 static int s_x, s_y;
 static bool s_down;
 int pc_odd_windows, pc_flushes;
+int pc_sends_to_fail, pc_strips_to_fail;
 
 void pc_jump(uint32_t ms) { s_ms += ms; }
 uint32_t pc_clock(void) { return s_ms; }
@@ -37,24 +38,33 @@ uint16_t *pc_strip(void)
 {
     static uint16_t buf[2][SCREEN_PX * STRIP_LINES] __attribute__((aligned(4)));
     static int next;
+    if (pc_strips_to_fail > 0) {
+        pc_strips_to_fail--;
+        return NULL;
+    }
     next = 1 - next;
     memset(buf[next], 0xA5, sizeof buf[next]);     /* anything left unpainted shows */
     return buf[next];
 }
 
-void pc_send(int x0, int y0, int x1, int y1, uint16_t *px)
+bool pc_send(int x0, int y0, int x1, int y1, uint16_t *px)
 {
+    if (pc_sends_to_fail > 0) {
+        pc_sends_to_fail--;
+        return false;
+    }
     pc_flushes++;
     /* the panel only takes windows from an even pixel to an odd one */
     if ((x0 & 1) || (y0 & 1) || (x1 & 1) || (y1 & 1) || x1 > SCREEN_PX || y1 > SCREEN_PX) {
         pc_odd_windows++;
-        return;
+        return false;
     }
     for (int y = y0; y < y1; y++)
         for (int x = x0; x < x1; x++) {
             const uint16_t v = *px++;
             pc_panel[y * SCREEN_PX + x] = (uint16_t)(v >> 8 | v << 8);     /* the panel takes them turned round */
         }
+    return true;
 }
 
 static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px)

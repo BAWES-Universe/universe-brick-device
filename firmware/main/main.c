@@ -238,19 +238,23 @@ static IRAM_ATTR bool strip_left(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_
 
 static uint16_t *strip_take(void)
 {
-    if (xSemaphoreTake(s_strips_free, pdMS_TO_TICKS(1000)) != pdTRUE) ESP_LOGE(TAG, "The screen did not finish a piece");
+    if (xSemaphoreTake(s_strips_free, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        ESP_LOGE(TAG, "The screen did not finish a piece");
+        return NULL;        /* the panel may still be reading the next one */
+    }
     uint16_t *strip = s_strip[s_strip_next];
     s_strip_next = (s_strip_next + 1) % STRIPS;
     return strip;
 }
 
-static void strip_send(int x0, int y0, int x1, int y1, uint16_t *px)
+static bool strip_send(int x0, int y0, int x1, int y1, uint16_t *px)
 {
     const esp_err_t err = esp_lcd_panel_draw_bitmap(s_panel, x0, y0, x1, y1, px);
-    if (err == ESP_OK) return;
+    if (err == ESP_OK) return true;
     ESP_LOGW(TAG, "A piece of the picture did not go out: %s", esp_err_to_name(err));
     s_strip_next = (s_strip_next + STRIPS - 1) % STRIPS;    /* it is the next free one again */
     xSemaphoreGive(s_strips_free);
+    return false;
 }
 
 /* Takes the panel's link over from LVGL's adapter. Call with the screen's lock held. */

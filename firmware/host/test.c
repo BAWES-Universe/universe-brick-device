@@ -680,6 +680,16 @@ static void test_on_lvgl(void)
     pc_run(200);
     CHECK(glass_is(fb), "glass differs on Night");
 
+    /* a piece that does not go out, or no strip to paint in: it all goes again */
+    pc_sends_to_fail = 3;
+    w.scene = SCENE_SUNSET;
+    pc_run(300);
+    CHECK(pc_sends_to_fail == 0 && glass_is(fb), "glass differs after pieces did not go out");
+    pc_strips_to_fail = 3;
+    w.scene = SCENE_NIGHT;
+    pc_run(300);
+    CHECK(pc_strips_to_fail == 0 && glass_is(fb), "glass differs after no strip came free");
+
     for (int i = 0; i <= 10; i++) { pc_finger(233, 420 - i * 26, true); pc_run(17); }
     pc_finger(233, 160, false);  pc_run(120);
     CHECK(w.view == VIEW_APPS, "swipe up did not open the ring");

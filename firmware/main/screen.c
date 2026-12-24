@@ -86,12 +86,16 @@ static void send_area(screen_t *s, rect_t a)
         const rect_t piece = { a.x0, (int16_t)y, a.x1, (int16_t)(y + h - 1) };
         const int64_t t0 = micros(s);
         uint16_t *strip = s->board.strip();
+        if (!strip) {
+            s->whole = true;        /* the panel still has both: all of it again, later */
+            return;
+        }
         const int64_t t1 = micros(s);
         render_strip(s->render, piece, strip);
         const int64_t t2 = micros(s);
         strip_pack(strip, a.x0, w, h);
         const int64_t t3 = micros(s);
-        s->board.send(a.x0 + nx, y + ny, a.x1 + 1 + nx, y + h + ny, strip);
+        if (!s->board.send(a.x0 + nx, y + ny, a.x1 + 1 + nx, y + h + ny, strip)) s->whole = true;
         const int64_t t4 = micros(s);
         s->cost.wait_us += (uint32_t)(t1 - t0 + t4 - t3);
         s->cost.paint_us += (uint32_t)(t2 - t1);
@@ -107,8 +111,12 @@ static void send_black(screen_t *s, int x0, int y0, int x1, int y1)
     for (int y = y0; y < y1; y += STRIP_LINES) {
         const int h = y1 - y < STRIP_LINES ? y1 - y : STRIP_LINES;
         uint16_t *strip = s->board.strip();
+        if (!strip) {
+            s->whole = true;
+            return;
+        }
         lv_memzero(strip, (size_t)(x1 - x0) * (size_t)h * sizeof *strip);
-        s->board.send(x0, y, x1, y + h, strip);
+        if (!s->board.send(x0, y, x1, y + h, strip)) s->whole = true;
     }
 }
 
@@ -122,15 +130,15 @@ static void draw(screen_t *s)
     const bool send = s->board.strip && s->board.send;
     if (send && s->whole) {
         /* the picture has moved: the edge it left goes black, and all of it goes to its new place */
+        s->whole = false;           /* set again by a piece that does not go out */
         const int nx = PLACE[s->nudge][0], ny = PLACE[s->nudge][1];
         if (nx) send_black(s, 0, 0, nx, SCREEN_PX);
         if (ny) send_black(s, 0, 0, SCREEN_PX, ny);
         send_area(s, (rect_t){ 0, 0, SCREEN_PX - 1, SCREEN_PX - 1 });
-        s->whole = false;
     } else if (send) {
         const rect_t *r = s->render->rects;
         const int n = s->render->nrects;
-        for (int i = 0; i < n;) {
+        for (int i = 0; i < n && !s->whole;) {
             rect_t a = r[i++];
             while (i < n) {
                 const rect_t b = r[i];

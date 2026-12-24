@@ -38,11 +38,13 @@ typedef struct {
     bool (*panel)(panel_cmd_t cmd);     /* false: the screen chip did not take it */
     void (*note)(const char *line);     /* a line for the log */
     int64_t (*micros)(void);            /* a clock fine enough to time drawing */
-    /* A strip the panel is done with, SCREEN_PX * STRIP_LINES pixels; waits until there is one. */
+    /* A strip the panel is done with, SCREEN_PX * STRIP_LINES pixels; waits until there is one.
+       NULL: none came free in time, and nothing may be painted. */
     uint16_t *(*strip)(void);
     /* Sends px, packed and byte-turned, to the window from (x0, y0) up to but not including
-       (x1, y1), and takes the strip back. Pieces go out in the order they are handed over. */
-    void (*send)(int x0, int y0, int x1, int y1, uint16_t *px);
+       (x1, y1), and takes the strip back. Pieces go out in the order they are handed over.
+       false: it did not go out. */
+    bool (*send)(int x0, int y0, int x1, int y1, uint16_t *px);
 } screen_board_t;
 
 /* what the last frame cost, part by part */
