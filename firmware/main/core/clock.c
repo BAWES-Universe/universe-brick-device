@@ -45,6 +45,8 @@ static int64_t change_utc(const clock_change_t *c, int year, int before_min)
 
 int clock_offset_min(const clock_rule_t *r, int64_t utc)
 {
+    for (int i = r->ex_first; i < r->ex_first + r->ex_n; i++)
+        if (utc >= ZONE_EXCEPTIONS[i].from && utc < ZONE_EXCEPTIONS[i].until) return ZONE_EXCEPTIONS[i].offset_min;
     if (!r->has_dst) return r->std_min;
     const int64_t local = utc + (int64_t)r->std_min * 60;
     const int year = year_of(local >= 0 ? local / 86400 : (local - 86399) / 86400);

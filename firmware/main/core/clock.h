@@ -20,6 +20,7 @@ typedef struct {
     int16_t std_min, dst_min;       /* minutes east of UTC */
     bool has_dst;
     clock_change_t start, end;      /* start in standard time, end in summer time */
+    uint16_t ex_first, ex_n;        /* stretches of years where the rule does not hold yet, in the table */
 } clock_rule_t;
 
 #define CLOCK_ZONE_MAX 40           /* longest zone name taken, without the end byte */

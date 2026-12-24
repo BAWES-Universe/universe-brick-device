@@ -483,6 +483,13 @@ static void test_clock(void)
     shows("Europe/Dublin", utc(2027, 1, 1, 12, 0), "12:00");
     shows("Europe/Dublin", utc(2027, 7, 1, 12, 0), "1:00");
 
+    /* changes the zone file still lists, which its closing rule does not know yet */
+    shows("America/Havana", utc(2026, 12, 24, 12, 0), "8:00");
+    shows("America/Havana", utc(2027, 7, 1, 12, 0), "8:00");
+    shows("America/Havana", utc(2027, 12, 24, 12, 0), "7:00");
+    shows("Asia/Gaza", utc(2036, 10, 20, 12, 0), "2:00");
+    shows("Asia/Gaza", utc(2037, 10, 10, 12, 0), "2:00");
+
     clock_rule_t r;
     CHECK(!clock_find_zone("Mars/Olympus", &r) && !clock_find_zone("", &r) && !clock_find_zone(NULL, &r), "found nothing");
     CHECK(clock_find_zone("Africa/Abidjan", &r) && clock_find_zone("Etc/UTC", &r), "the ends of the table");
