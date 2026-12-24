@@ -478,6 +478,7 @@ void world_touch_down(world_t *w, float x, float y, double t)
 {
     w->power.react_at = -100;       /* a touch is answered as always */
     w->p = (brick_pointer_t){ .on = true, .x = x, .y = y, .sx = x, .sy = y, .t_down = t, .t_move = t };
+    w->link.pressed_rev = w->link.v.confirm_rev;
     w->b.grab = false;
     if (w->view == VIEW_HOME) w->b.grab = world_on_brick(w, x, y);
     else if (w->view == VIEW_APPS) ring_point(w, x, y);

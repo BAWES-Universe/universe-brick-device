@@ -434,6 +434,7 @@ static void on_confirm(link_t *l, const cJSON *o)
         if (l->expires_at <= l->now) l->expires_at = l->now + 600000;       /* not known after a restart */
         if (!keep(l)) return;
     }
+    if (strcmp(approval, l->approval)) l->v.confirm_rev = l->v.confirm_rev == 255 ? 1 : (uint8_t)(l->v.confirm_rev + 1);
     memcpy(l->approval, approval, sizeof approval);
     shown_name(o, "owner", l->v.owner);
     l->v.n = 0;
@@ -653,7 +654,10 @@ void link_request(link_t *l, unsigned requests, unsigned front)
     if (l->v.stage == LINKV_CONFIRM && l->device_code[0]) {
         /* pressed while reconnecting: it is kept, and sent when the same question comes again */
         const bool there = l->phase == WATCHING;
-        if (requests & LINKREQ_YES) {
+        const unsigned seen = requests >> 8;
+        if ((requests & LINKREQ_YES) && seen && seen != l->v.confirm_rev) {
+            note(l, "the question changed: asked again");
+        } else if (requests & LINKREQ_YES) {
             l->s.stage = LINK_KEPT_ANSWERING;
             memcpy(l->s.device_code, l->device_code, sizeof l->s.device_code);
             memcpy(l->s.approval, l->approval, sizeof l->s.approval);

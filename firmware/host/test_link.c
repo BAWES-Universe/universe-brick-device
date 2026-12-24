@@ -834,6 +834,23 @@ static void singles(void)
     run(&b, &g, 200);
     CHECK(link_view(&b.l)->linked && g.copied == 0 && g.links == 1, "sent on the way back");
 
+    /* the question changes under the finger: the Yes for the old one answers nothing */
+    board_new(&b, 20);
+    gw_new(&g, 2);
+    link_request(&b.l, LINKREQ_BEGIN, 0);
+    run(&b, &g, 10);
+    g.pairing = P_CONFIRM;
+    run(&b, &g, 10);
+    v = link_view(&b.l);
+    const unsigned first = v->confirm_rev;
+    CHECK(v->stage == LINKV_CONFIRM && first, "asked");
+    hear(&b, "{\"t\":\"confirm\",\"approval\":\"another\",\"owner\":\"Sam\",\"bricks\":[]}");
+    CHECK(v->confirm_rev != first && !strcmp(v->owner, "Sam"), "a new question");
+    link_request(&b.l, LINKREQ_YES | LINKREQ_SEEN(first), 0);
+    CHECK(v->stage == LINKV_CONFIRM && b.l.s.stage == LINK_KEPT_NONE, "an old Yes was taken");
+    link_request(&b.l, LINKREQ_YES | LINKREQ_SEEN(v->confirm_rev), 0);
+    CHECK(v->stage == LINKV_SENDING && !strcmp(b.nv_s.approval, "another"), "the new Yes");
+
     /* ten minutes without a press */
     board_new(&b, 12);
     gw_new(&g, 2);

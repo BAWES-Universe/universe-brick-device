@@ -45,11 +45,11 @@ static void celebrate(world_t *w)
 void world_set_link(world_t *w, const linkview_t *v)
 {
     linkui_t *l = &w->link;
-    const uint8_t stage = l->v.stage, front = l->v.front;
+    const uint8_t stage = l->v.stage, front = l->v.front, question = l->v.confirm_rev;
     const bool swiped = l->request & LINKREQ_FRONT;
     l->v = *v;
     if (swiped && front < v->n) l->v.front = front;     /* the board has not heard yet */
-    if (v->stage != stage) l->since = w->now;
+    if (v->stage != stage || v->confirm_rev != question) l->since = w->now;
     dress(w);
     if (!l->known) {
         l->known = true;
@@ -150,9 +150,9 @@ void linkview_up(world_t *w, bool tap)
     switch (l->page) {
     case LINKPAGE_LINK:
         if (l->v.stage == LINKV_CONFIRM) {
-            if (!settled) return;
+            if (!settled || l->pressed_rev != l->v.confirm_rev) return;
             if (on(w, SCREEN_C + 78, BUTTON_Y, 72)) {
-                l->request |= LINKREQ_YES;
+                l->request |= (uint16_t)(LINKREQ_YES | LINKREQ_SEEN(l->v.confirm_rev));
                 sound_note(880, .1f, WAVE_TRIANGLE, .3f, 0, 0);
             } else if (on(w, SCREEN_C - 78, BUTTON_Y, 72)) {
                 l->request |= LINKREQ_NO;
@@ -194,7 +194,7 @@ void linkview_leave(world_t *w)
     if (l->page != LINKPAGE_LINK || l->resting || l->v.linked || l->v.stage == LINKV_SENDING
         || (l->request & LINKREQ_YES))
         return;
-    l->request = (uint8_t)((l->request & ~LINKREQ_BEGIN) | LINKREQ_CANCEL);
+    l->request = (uint16_t)((l->request & ~LINKREQ_BEGIN) | LINKREQ_CANCEL);
 }
 
 void linkview_step(world_t *w)
