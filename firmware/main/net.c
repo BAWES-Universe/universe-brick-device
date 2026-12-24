@@ -79,6 +79,7 @@ static int64_t s_asked_at;
 static int64_t s_retry_at, s_got_ip_at, s_lost_at, s_listed_at;
 static bool s_unsaved;              /* the last save or erase did not take: tried again */
 static int64_t s_store_at;
+static bool s_on_saved;             /* the network last joined is the remembered one */
 static int s_dns = -1;
 static esp_netif_t *s_ap_netif;
 static atomic_bool s_scanning;
@@ -246,6 +247,7 @@ static void join(const wifi_creds_t *c)
     cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
     cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    s_on_saved = !strcmp(c->ssid, s_saved.ssid) && !strcmp(c->pass, s_saved.pass);
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
     if (err == ESP_OK) err = esp_wifi_connect();
     memset(&cfg, 0, sizeof cfg);
@@ -473,12 +475,17 @@ static void act(int what)
         s_rule = clock_rule_for(s_saved.zone, s_saved.offset_min);
         saved_store();
         s_attempt = 0;
+        s_on_saved = true;
         if (!s_unsaved) say("saved");
     }
     if (what & ACT_STOP) {
         stop_setup_things();
-        if (!s_saved.ssid[0]) radio_off();
-        else if (!s_sta_up) rejoin_saved();
+        if (!s_saved.ssid[0]) {
+            radio_off();
+        } else {
+            if (!s_on_saved) leave();   /* closed during a trial: off the tried network */
+            if (!s_sta_up) rejoin_saved();
+        }
     }
 }
 
@@ -577,13 +584,19 @@ static void handle(const msg_t *m)
         if (idle) look();
         return;
     }
-    case MSG_SUBMITTED:
+    case MSG_SUBMITTED: {
+        /* setup may have been closed since the phone sent it: then there is nothing to try */
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        const bool still = s_setup.stage == SETUP_TRYING;
+        xSemaphoreGive(s_lock);
+        if (!still) return;
         if (atomic_load(&s_scanning)) {
             esp_wifi_scan_stop();
             atomic_store(&s_scanning, false);
         }
         act(ACT_CONNECT);
         return;
+    }
     case MSG_JOINED_AP:
         s_sta_up = true;
         return;
