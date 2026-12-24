@@ -46,6 +46,7 @@
 #define NO_INTERNET_MS (15 * 1000)  /* joined this long with no answer from the time server */
 #define MISSING_MS (30 * 1000)      /* the remembered network this long away: show the sign */
 #define SCAN_ROOM 32
+#define STORE_AGAIN_MS 5000
 #define NAMESPACE "net"
 
 typedef enum {
@@ -76,6 +77,8 @@ static int s_attempt;
 static bool s_named, s_second;      /* the time server's name resolves here; asking the second one */
 static int64_t s_asked_at;
 static int64_t s_retry_at, s_got_ip_at, s_lost_at, s_listed_at;
+static bool s_unsaved;              /* the last save or erase did not take: tried again */
+static int64_t s_store_at;
 static int s_dns = -1;
 static esp_netif_t *s_ap_netif;
 static atomic_bool s_scanning;
@@ -133,7 +136,11 @@ static void saved_store(void)
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
-    if (err != ESP_OK) say_number("could not keep the setting, error", err);
+    s_unsaved = err != ESP_OK;
+    if (s_unsaved) {
+        s_store_at = now_ms() + STORE_AGAIN_MS;
+        say_number("could not keep the setting, error", err);
+    }
 }
 
 /* -------------------------------------------------------------- the radio */
@@ -466,7 +473,7 @@ static void act(int what)
         s_rule = clock_rule_for(s_saved.zone, s_saved.offset_min);
         saved_store();
         s_attempt = 0;
-        say("saved");
+        if (!s_unsaved) say("saved");
     }
     if (what & ACT_STOP) {
         stop_setup_things();
@@ -514,7 +521,7 @@ static void forget(void)
     if (s_started) leave();
     radio_off();
     s_retry_at = s_lost_at = 0;
-    say("forgotten");
+    say(s_unsaved ? "forgotten for now: erasing it is tried again" : "forgotten");
 }
 
 static void sleep_radio(bool asleep)
@@ -704,6 +711,8 @@ static void net_task(void *arg)
         last = now;
         act(what);
         if (s_retry_at && now >= s_retry_at) rejoin_saved();
+        /* what could not be written or erased is written as it now stands */
+        if (s_unsaved && now >= s_store_at) saved_store();
         /* a join that neither works nor fails would otherwise be the last one */
         if (s_saved.ssid[0] && !s_has_ip && !s_retry_at && !s_ap && !s_asleep && s_lost_at
             && now - s_lost_at > MISSING_MS && now - s_listed_at > 60000) {
