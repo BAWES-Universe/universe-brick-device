@@ -948,7 +948,7 @@ void world_restore(world_t *w, const kept_t *k)
 {
     apps_t *a = &w->app;
     memcpy(a->old_pet, k->pet, sizeof a->old_pet);
-    /* a best saved before the level had its own record; that record, loaded after this, wins */
+    /* a best saved before the level had its own record, loaded after this; the longer one counts */
     a->old_best_ms = k->balance_best_ms;
     a->bal.best = k->balance_best_ms / 1000.0f;
     if (k->bright >= 25 && k->bright <= 100) {      /* zero: nothing was ever saved */
@@ -981,7 +981,8 @@ void world_restore_level(world_t *w, const level_kept_t *k)
     a->level_used = k->used != 0;
     a->level_set = k->set != 0 && unit3(g);
     if (a->level_set) memcpy(a->level, g, sizeof a->level);
-    a->bal.best = k->best_ms / 1000.0f;
+    /* the longer of the two: older firmware, put back for a while, writes only the old record */
+    a->bal.best = fmaxf(a->bal.best, k->best_ms / 1000.0f);
 }
 
 /* ---------------------------------------------------------------- keeping the drawing */

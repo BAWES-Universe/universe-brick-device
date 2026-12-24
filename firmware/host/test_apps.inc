@@ -337,6 +337,19 @@ static void test_balance(void)
           (unsigned)back.balance_best_ms);
     world_go(&again, VIEW_BALANCE, 0, 0);
     CHECK(fabsf(again.app.bal.best - 5) < .01f, "the old best is not shown: %.1f", again.app.bal.best);
+
+    /* older firmware put back for a while, a longer hold there, then this one again */
+    old.balance_best_ms = 9000;
+    k.best_ms = 5000;
+    world_init(&again, SCENE_SUNSET, 0, 7);
+    world_restore(&again, &old);
+    world_restore_level(&again, &k);
+    CHECK(fabsf(again.app.bal.best - 9) < .01f, "the longer hold was lost: %.1f", again.app.bal.best);
+    k.best_ms = 12000;
+    world_init(&again, SCENE_SUNSET, 0, 7);
+    world_restore(&again, &old);
+    world_restore_level(&again, &k);
+    CHECK(fabsf(again.app.bal.best - 12) < .01f, "the record's own best: %.1f", again.app.bal.best);
 }
 
 static int inked(const uint8_t *ink, int x, int y) { return ink[y * INK_PX + x] != 0; }
