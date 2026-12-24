@@ -77,7 +77,7 @@ Your scene, best scores, drawing and settings are kept when you restart. The dra
 ## Wi-Fi and the clock
 
 1. On the home screen, swipe down beside the Brick and tap the **Wi-Fi** button.
-2. Scan the code on the Brick with your phone. The phone joins the Brick's own network and opens a setup page. If your phone cannot scan it, wait 20 seconds and the screen shows the network name, password and address. If the phone joins but no page opens, the screen shows the address after 20 seconds: type it into the phone's browser.
+2. Scan the code on the Brick with your phone. The phone joins the Brick's own network and opens a setup page. If your phone cannot scan it, wait 20 seconds and the screen shows the network name, password and address. If the phone joins but no page opens, or the page fails to load, type `http://192.168.4.1/` into the phone's browser.
 3. Pick your Wi-Fi and type its password. The Brick tells you whether it worked.
 
 The home screen then shows the time, in your phone's time zone. Apart from your network and two public time servers (`pool.ntp.org` and `time.google.com`), the Brick talks to nothing. Wi-Fi is off while it sleeps. To forget the network, hold the Wi-Fi button for two seconds (it asks first).

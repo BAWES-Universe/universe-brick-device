@@ -247,6 +247,10 @@ static uint16_t *strip_take(void)
     return strip;
 }
 
+/* One SPI transfer carries 32 KB. A bigger strip would be split, and a failure part way through
+ * would leave the panel reading a buffer that had been given back. */
+_Static_assert(SCREEN_PX * STRIP_LINES * sizeof(uint16_t) <= 32768, "a strip must go out in one transfer");
+
 static bool strip_send(int x0, int y0, int x1, int y1, uint16_t *px)
 {
     const esp_err_t err = esp_lcd_panel_draw_bitmap(s_panel, x0, y0, x1, y1, px);
