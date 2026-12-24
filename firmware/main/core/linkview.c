@@ -158,7 +158,7 @@ void linkview_up(world_t *w, bool tap)
                 l->request = (l->request & 0xffu) | LINKREQ_YES | LINKREQ_SEEN(l->v.confirm_rev);
                 sound_note(880, .1f, WAVE_TRIANGLE, .3f, 0, 0);
             } else if (on(w, SCREEN_C - 78, BUTTON_Y, 72)) {
-                l->request |= LINKREQ_NO;
+                l->request = (l->request & 0xffu) | LINKREQ_NO | LINKREQ_SEEN(l->v.confirm_rev);
                 click();
                 home(w);
             }

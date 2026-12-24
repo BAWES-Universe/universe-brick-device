@@ -395,35 +395,28 @@ static void on_linked(link_t *l, const cJSON *o)
     }
     if (l->phase != ANSWERED && l->phase != SIGNING) return;
     const bool newly = l->s.stage != LINK_KEPT_LINKED;
+    const link_secrets_t was = l->s;
     if (l->phase == SIGNING) {
         /* the one whose digest we sent is now the one to show, and a fresh one follows it */
         char fresh[LINK_SECRET_ROOM];
         if (!new_secret(l, fresh, l->s.next)) return;
-        const link_secrets_t was = l->s;
         memcpy(l->s.secret, l->s.next, sizeof l->s.secret);
         memcpy(l->s.next, fresh, sizeof l->s.next);
-        l->s.stage = LINK_KEPT_LINKED;
-        l->s.device_code[0] = l->s.approval[0] = 0;
-        if (!keep(l)) {
-            l->s = was;     /* asking the same again is safe */
-            later(l);
-            return;
-        }
-    } else {
-        l->s.stage = LINK_KEPT_LINKED;
-        l->s.device_code[0] = l->s.approval[0] = 0;
-        if (!keep(l)) {
-            l->s.stage = LINK_KEPT_ANSWERING;
-            later(l);
-            return;
-        }
     }
-    /* the question's Bricks must not be left in the list */
-    if (newly) l->b.front = 0;
-    l->v.n = 255;
-    if (!read_seats(l, o)) {
-        show_bricks(l);
+    l->s.stage = LINK_KEPT_LINKED;
+    l->s.device_code[0] = l->s.approval[0] = 0;
+    if (!keep(l)) {
+        l->s = was;     /* asking the same again is safe */
+        later(l);
+        return;
     }
+    /* the question's Bricks must not be left in the list; after a sign-in the same list stays as it
+     * is, so that a swipe over it still counts */
+    if (newly) {
+        l->b.front = 0;
+        l->v.n = 255;
+    }
+    if (!read_seats(l, o) && newly) show_bricks(l);
     l->phase = ON;
     l->deadline = 0;
     l->tries = 0;
@@ -683,6 +676,13 @@ void link_request(link_t *l, unsigned requests, unsigned front)
         l->v.front = (uint8_t)front;
         l->front_at = l->now + LINK_FRONT_WAIT_MS;     /* not now: the new one is still sliding in */
     }
+    /* No comes with the leaving it causes: the gateway is told first, while the question is still here */
+    if ((requests & LINKREQ_NO) && l->v.stage == LINKV_CONFIRM && l->device_code[0]
+        && (!seen || seen == l->v.confirm_rev)) {
+        if (l->phase == WATCHING) say_answer(l, false, l->device_code, l->approval);
+        hang_up(l);
+        forget(l);
+    }
     if ((requests & LINKREQ_CANCEL) && l->s.stage != LINK_KEPT_LINKED) {
         /* left the screen: nothing was linked, unless Link was already pressed, which goes on */
         if (l->s.stage == LINK_KEPT_NONE && (l->starting || l->device_code[0])) {
@@ -716,10 +716,6 @@ void link_request(link_t *l, unsigned requests, unsigned front)
             }
             l->v.stage = LINKV_SENDING;
             if (there) say_answer(l, true, l->s.device_code, l->s.approval);
-        } else if (requests & LINKREQ_NO) {
-            if (there) say_answer(l, false, l->device_code, l->approval);
-            hang_up(l);
-            forget(l);
         }
     }
 }

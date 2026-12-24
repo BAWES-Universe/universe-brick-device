@@ -882,6 +882,64 @@ static void singles(void)
     v = link_view(&b.l);
     CHECK(!v->linked && v->stage == LINKV_NONE && !b.has_s && !g.linked, "No");
 
+    /* No as the screen sends it, with the leaving it causes: the gateway is still told */
+    board_new(&b, 31);
+    gw_new(&g, 2);
+    link_request(&b.l, LINKREQ_BEGIN, 0);
+    run(&b, &g, 10);
+    g.pairing = P_CONFIRM;
+    run(&b, &g, 10);
+    link_request(&b.l, LINKREQ_NO | LINKREQ_CANCEL | LINKREQ_SEEN(link_view(&b.l)->confirm_rev), 0);
+    CHECK(b.n_out == 1 && strstr(b.out[0], "refuse"), "No with the leaving");
+    CHECK(link_view(&b.l)->stage == LINKV_NONE && !b.has_s && !b.open, "given up");
+
+    /* a No to a question that has changed since answers nothing; leaving still gives the link up */
+    board_new(&b, 32);
+    gw_new(&g, 2);
+    link_request(&b.l, LINKREQ_BEGIN, 0);
+    run(&b, &g, 10);
+    g.pairing = P_CONFIRM;
+    run(&b, &g, 10);
+    const unsigned old = link_view(&b.l)->confirm_rev;
+    hear(&b, "{\"t\":\"confirm\",\"approval\":\"another\",\"owner\":\"Sam\",\"bricks\":[]}");
+    link_request(&b.l, LINKREQ_NO | LINKREQ_SEEN(old), 0);
+    CHECK(link_view(&b.l)->stage == LINKV_CONFIRM && !b.n_out, "an old No was taken");
+    link_request(&b.l, LINKREQ_NO | LINKREQ_CANCEL | LINKREQ_SEEN(old), 0);
+    CHECK(link_view(&b.l)->stage == LINKV_NONE && !b.n_out && !b.has_s, "left after an old No");
+
+    /* a sign-in that brings the same list leaves it as it was; another list counts as new */
+    link_up(&b, &g, 2, 33);
+    v = link_view(&b.l);
+    const unsigned kept_rev = v->bricks_rev;
+    const int signed_in = g.signins;
+    b.open = false;
+    link_closed(&b.l);
+    run(&b, &g, 200);
+    CHECK(v->online && g.signins > signed_in && v->bricks_rev == kept_rev, "the same list counted as new");
+    g.n_bricks = 3;
+    b.open = false;
+    link_closed(&b.l);
+    run(&b, &g, 400);
+    CHECK(v->online && v->n == 3 && v->bricks_rev != kept_rev, "another list");
+
+    /* "linked" that cannot be kept: the answered pairing stays whole, to be asked about again */
+    board_new(&b, 34);
+    gw_new(&g, 2);
+    link_request(&b.l, LINKREQ_BEGIN, 0);
+    run(&b, &g, 10);
+    g.pairing = P_CONFIRM;
+    run(&b, &g, 10);
+    link_request(&b.l, LINKREQ_YES, 0);
+    b.fail_keep = true;
+    hear(&b, "{\"t\":\"linked\",\"seats\":[]}");
+    CHECK(b.l.s.stage == LINK_KEPT_ANSWERING && b.l.s.device_code[0] && b.l.s.approval[0], "pairing lost");
+    b.fail_keep = false;
+    gw_drop(&g);
+    b.open = false;
+    b.n_out = 0;
+    run(&b, &g, 200);
+    CHECK(link_view(&b.l)->linked && !g.copied, "linked on the second try");
+
     /* leaving the screen before the press links nothing; after it, the link goes on */
     board_new(&b, 11);
     gw_new(&g, 2);
