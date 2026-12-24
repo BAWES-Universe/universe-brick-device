@@ -40,6 +40,7 @@ typedef struct {
     char next[LINK_SECRET_ROOM];    /* its digest goes with it, so it is kept before anything is sent */
     char device_code[LINK_ID_ROOM]; /* the link being made, to ask about it after a cut */
     char approval[LINK_TEXT_ROOM];  /* and what the person said Link to */
+    uint32_t shown;                 /* what the question read when they did, as one number */
 } link_secrets_t;
 
 #define LINK_KEPT_VERSION 1
@@ -85,7 +86,7 @@ typedef struct {
     bool update;                    /* Universe wants newer firmware; the link is kept */
     uint16_t confirm_rev;           /* goes up, never to 0, when the question to confirm is another one */
     uint16_t front_rev;             /* goes up when the Brick in front was chosen here, not by a swipe */
-    uint16_t bricks_rev;            /* goes up when the list changed */
+    uint16_t bricks_rev;            /* goes up, never to 0, when the list changed */
     uint16_t linked_rev;            /* goes up when a new link is made */
     uint16_t lost_rev;              /* goes up when the link was ended from outside */
 } linkview_t;

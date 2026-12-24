@@ -99,6 +99,12 @@ static bool too_deep(const char *text, size_t len)
 
 /* ---------------------------------------------------------------- the view and what is kept */
 
+/* a revision never comes round to 0, which in a request means "not said" */
+static uint16_t next_rev(uint16_t rev)
+{
+    return rev == 65535 ? 1 : (uint16_t)(rev + 1);
+}
+
 static void show_bricks(link_t *l)
 {
     l->v.n = l->b.n;
@@ -109,7 +115,7 @@ static void show_bricks(link_t *l)
     l->v.front = l->b.front;
     l->v.more = l->b.more;
     l->v.front_rev++;
-    l->v.bricks_rev++;
+    l->v.bricks_rev = next_rev(l->v.bricks_rev);
 }
 
 static bool keep(link_t *l)
@@ -452,21 +458,7 @@ static void on_confirm(link_t *l, const cJSON *o)
     if (!token(o, "approval", approval, sizeof approval)) return;
     const cJSON *bricks = cJSON_GetObjectItemCaseSensitive(o, "bricks");
     if (!cJSON_IsArray(bricks)) return;
-    l->deadline = 0;
-    if (l->s.stage == LINK_KEPT_ANSWERING) {
-        /* cut off after Link was pressed: the same answer again, if it is still the same question */
-        if (!strcmp(approval, l->s.approval)) {
-            say_answer(l, true, l->s.device_code, l->s.approval);
-            return;
-        }
-        l->s.stage = LINK_KEPT_NONE;        /* it changed: the person is asked again */
-        memcpy(l->device_code, l->s.device_code, sizeof l->device_code);
-        if (l->expires_at <= l->now) l->expires_at = l->now + 600000;       /* not known after a restart */
-        if (!keep(l)) return;
-    }
-    const bool other = strcmp(approval, l->approval) != 0;
-    const uint32_t shown = shown_question(&l->v);
-    memcpy(l->approval, approval, sizeof approval);
+    const uint32_t before = shown_question(&l->v);
     shown_name(o, "owner", l->v.owner);
     l->v.n = 0;
     int more = (int)number(o, "more", 0, 0, 255);
@@ -483,9 +475,24 @@ static void on_confirm(link_t *l, const cJSON *o)
         l->v.n++;
     }
     l->v.more = (uint8_t)(more > 255 ? 255 : more);
-    if (other || shown != shown_question(&l->v))
-        l->v.confirm_rev = l->v.confirm_rev == 65535 ? 1 : (uint16_t)(l->v.confirm_rev + 1);
-    l->v.bricks_rev++;
+    const uint32_t shown = shown_question(&l->v);
+    l->deadline = 0;
+    if (l->s.stage == LINK_KEPT_ANSWERING) {
+        /* cut off after Link was pressed: the same answer again, if it is still the same question,
+         * read the same way */
+        if (!strcmp(approval, l->s.approval) && shown == l->s.shown) {
+            say_answer(l, true, l->s.device_code, l->s.approval);
+            return;
+        }
+        l->s.stage = LINK_KEPT_NONE;        /* it changed: the person is asked again */
+        memcpy(l->device_code, l->s.device_code, sizeof l->device_code);
+        if (l->expires_at <= l->now) l->expires_at = l->now + 600000;       /* not known after a restart */
+        if (!keep(l)) return;
+    }
+    const bool other = strcmp(approval, l->approval) != 0;
+    memcpy(l->approval, approval, sizeof approval);
+    if (other || shown != before) l->v.confirm_rev = next_rev(l->v.confirm_rev);
+    l->v.bricks_rev = next_rev(l->v.bricks_rev);
     l->phase = WATCHING;
     l->v.stage = LINKV_CONFIRM;
 }
@@ -708,6 +715,7 @@ void link_request(link_t *l, unsigned requests, unsigned front)
             l->s.stage = LINK_KEPT_ANSWERING;
             memcpy(l->s.device_code, l->device_code, sizeof l->s.device_code);
             memcpy(l->s.approval, l->approval, sizeof l->s.approval);
+            l->s.shown = shown_question(&l->v);
             /* kept before anything is sent, so that a cut leaves the same answer to repeat */
             if (!link_secret_make(l->s.secret, l->io.rng, l->io.rng_ctx) || !new_secret(l, l->s.next, l->s.secret)
                 || !keep(l)) {

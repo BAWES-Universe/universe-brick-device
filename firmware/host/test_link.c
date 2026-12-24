@@ -964,6 +964,29 @@ static void singles(void)
     run(&b, &g, 200);
     CHECK(link_view(&b.l)->linked && g.copied == 0 && g.links == 1, "sent on the way back");
 
+    /* Link pressed while reconnecting, and the same approval comes back with other words: asked again */
+    board_new(&b, 35);
+    gw_new(&g, 2);
+    link_request(&b.l, LINKREQ_BEGIN, 0);
+    run(&b, &g, 10);
+    g.pairing = P_CONFIRM;
+    run(&b, &g, 10);
+    b.open = false;
+    link_closed(&b.l);
+    link_request(&b.l, LINKREQ_YES, 0);
+    snprintf(g.names[0], sizeof g.names[0], "Another Brick");
+    run(&b, &g, 200);
+    CHECK(link_view(&b.l)->stage == LINKV_CONFIRM && !g.links && b.l.s.stage == LINK_KEPT_NONE, "other words were said Yes to");
+    link_request(&b.l, LINKREQ_YES | LINKREQ_SEEN(link_view(&b.l)->confirm_rev), 0);
+    run(&b, &g, 20);
+    CHECK(link_view(&b.l)->linked && g.links == 1, "linked after the second look");
+
+    /* the list's revision never comes round to 0, which would mean "not said" */
+    link_up(&b, &g, 2, 36);
+    b.l.v.bricks_rev = 65535;
+    hear(&b, "{\"t\":\"bricks\",\"seats\":[]}");
+    CHECK(link_view(&b.l)->bricks_rev == 1, "revision %u", (unsigned)link_view(&b.l)->bricks_rev);
+
     /* the question changes under the finger: the Yes for the old one answers nothing */
     board_new(&b, 20);
     gw_new(&g, 2);
