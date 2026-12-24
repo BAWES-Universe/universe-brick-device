@@ -538,13 +538,15 @@ void world_touch_up(world_t *w, double t)
 
     if (w->view == VIEW_APPS) {
         const int s = ring_near(p->x, p->y);
-        w->sel = SEL_NONE;
+        /* a screen being gone to clears the choice itself, after noting which icon stood a size up */
         if (s == SEL_HOME) {
             world_go(w, VIEW_HOME, SCREEN_C, SCREEN_C);
         } else if (s >= 0) {
             float sx, sy;
             world_app_spot(s, &sx, &sy);
             world_go(w, (view_t)(VIEW_FIRST_APP + s), sx, sy);
+        } else {
+            w->sel = SEL_NONE;
         }
         return;
     }

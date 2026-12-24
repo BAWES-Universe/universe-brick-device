@@ -1756,6 +1756,7 @@ int main(void)
     test_balance();
     test_level_feel();
     test_draw();
+    test_chosen_icon();
     test_bubbles_and_controls();
     test_face_and_light();
     test_incremental_matches_full();

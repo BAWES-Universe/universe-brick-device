@@ -341,6 +341,21 @@ static void test_balance(void)
 
 static int inked(const uint8_t *ink, int x, int y) { return ink[y * INK_PX + x] != 0; }
 
+/* the icon under the finger leaves from the size it stood at */
+static void test_chosen_icon(void)
+{
+    world_t w = in_app(VIEW_APPS);
+    run(&w, 2, .016f);
+    float x, y, u, size;
+    world_app_spot(1, &x, &y);
+    world_touch_down(&w, x, y, w.now);
+    run(&w, .1f, .016f);
+    world_icon(&w, 1, &u, &size);
+    world_touch_up(&w, w.now);
+    CHECK(w.view == VIEW_FIRST_APP + 1 && fabsf(w.icons.from_s[1] - size * 1.2f) < .01f, "from %.2f, stood at %.2f",
+          (double)w.icons.from_s[1], (double)size * 1.2);
+}
+
 static void test_draw(void)
 {
     static uint8_t ink[INK_PX * INK_PX], back[INK_PX * INK_PX], packed[16000];
