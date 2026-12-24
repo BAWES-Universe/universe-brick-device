@@ -379,13 +379,16 @@ static void settings_save(uint8_t scene, uint8_t color)
 static kept_t s_kept;
 static bool s_kept_held, s_level_held;     /* a record may be there that did not read: never written over */
 
-/* True unless the record is there and could not be read; *size is 0 when there is none. */
+/* True unless the record is there and could not be read; *size is 0 when there is none to use.
+   A larger record than this version's (INVALID_LENGTH, as after going back a version) is another
+   version's, not a failed read: defaults are used and it is written over, or nothing would be saved
+   on that board again. */
 static bool record_read(const char *name, void *out, size_t *size)
 {
     const esp_err_t err = s_nvs_ok ? nvs_get_blob(s_nvs, name, out, size) : ESP_ERR_NVS_NOT_FOUND;
     if (err == ESP_OK) return true;
     *size = 0;
-    if (err == ESP_ERR_NVS_NOT_FOUND) return true;
+    if (err == ESP_ERR_NVS_NOT_FOUND || err == ESP_ERR_NVS_INVALID_LENGTH) return true;
     ESP_LOGW(TAG, "A saved setting did not read (%s): it is left as it is", esp_err_to_name(err));
     return false;
 }
