@@ -679,7 +679,17 @@ static void singles(void)
     b.fail_wipe = true;
     link_request(&b.l, LINKREQ_UNLINK, 0);
     run(&b, &g, 60);
-    CHECK(b.has_s && b.l.wipe_due && !v->linked, "unlinked, the wipe still to do");
+    CHECK(b.has_s && b.nv_s.stage == LINK_KEPT_NONE && !b.nv_s.secret[0] && b.l.wipe_due && !v->linked,
+          "unlinked, written over, the wipe still to do");
+    boot(&b);                                   /* a restart before the wipe works */
+    v = link_view(&b.l);
+    CHECK(!v->linked && v->stage == LINKV_NONE, "the old link came back");
+    b.fail_wipe = false;
+    link_up(&b, &g, 3, 22);
+    v = link_view(&b.l);
+    b.fail_wipe = true;
+    link_request(&b.l, LINKREQ_UNLINK, 0);
+    run(&b, &g, 60);
     b.fail_wipe = false;
     run(&b, &g, 60);
     CHECK(!b.has_s && !b.has_b && !b.nv_front[0] && !b.l.wipe_due, "wiped in the end");

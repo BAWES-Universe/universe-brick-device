@@ -175,6 +175,8 @@ static void forget(link_t *l)
     memset(l->v.brick, 0, sizeof l->v.brick);
     l->s.version = LINK_KEPT_VERSION;
     l->b.version = LINK_KEPT_VERSION;
+    /* a wipe that failed: an empty record over the old one, so that a restart cannot bring it back */
+    if (l->wipe_due) l->io.keep_secrets(l->io.ctx, &l->s);
     l->public_key[0] = 0;
     l->device_code[0] = l->approval[0] = 0;
     l->starting = l->checking = false;

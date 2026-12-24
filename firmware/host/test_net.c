@@ -433,7 +433,9 @@ static void test_names_and_routes(void)
           "a header that only starts like ours is taken");
     CHECK(portal_form_type("application/x-www-form-urlencoded")
           && portal_form_type("application/x-www-form-urlencoded;charset=UTF-8")
-          && !portal_form_type("application/x-www-form-urlencodedx") && !portal_form_type("text/plain"), "form type");
+          && !portal_form_type("application/x-www-form-urlencodedx")
+          && !portal_form_type("application/x-www-form-urlencoded junk")
+          && portal_form_type("application/x-www-form-urlencoded ; charset=UTF-8") && !portal_form_type("text/plain"), "form type");
 
     char text[64];
     CHECK(portal_wifi_text("Brick-7F3K", "abcd2345", text, sizeof text)

@@ -377,12 +377,24 @@ static void settings_save(uint8_t scene, uint8_t color)
 
 /* the apps: controls, track, and which way is up */
 static kept_t s_kept;
+static bool s_kept_held, s_level_held;     /* a record may be there that did not read: never written over */
+
+/* True unless the record is there and could not be read; *size is 0 when there is none. */
+static bool record_read(const char *name, void *out, size_t *size)
+{
+    const esp_err_t err = s_nvs_ok ? nvs_get_blob(s_nvs, name, out, size) : ESP_ERR_NVS_NOT_FOUND;
+    if (err == ESP_OK) return true;
+    *size = 0;
+    if (err == ESP_ERR_NVS_NOT_FOUND) return true;
+    ESP_LOGW(TAG, "A saved setting did not read (%s): it is left as it is", esp_err_to_name(err));
+    return false;
+}
 
 static void kept_load(world_t *w)
 {
     size_t size = sizeof s_kept;
-    if (!s_nvs_ok || nvs_get_blob(s_nvs, "apps", &s_kept, &size) != ESP_OK || size != sizeof s_kept)
-        memset(&s_kept, 0, sizeof s_kept);
+    s_kept_held = !record_read("apps", &s_kept, &size);
+    if (size != sizeof s_kept) memset(&s_kept, 0, sizeof s_kept);
     else world_restore(w, &s_kept);
 }
 
@@ -403,8 +415,8 @@ static level_kept_t s_level;
 static void level_load(world_t *w)
 {
     size_t size = sizeof s_level;
-    if (!s_nvs_ok || nvs_get_blob(s_nvs, "level", &s_level, &size) != ESP_OK || size != sizeof s_level)
-        memset(&s_level, 0, sizeof s_level);
+    s_level_held = !record_read("level", &s_level, &size);
+    if (size != sizeof s_level) memset(&s_level, 0, sizeof s_level);
     else world_restore_level(w, &s_level);
 }
 
@@ -648,14 +660,14 @@ void app_main(void)
             want_rest = kept;
             kept_changed = now;
         }
-        if (memcmp(&kept, &s_kept, sizeof kept) && now - kept_changed > 1500000 && now >= kept_retry_at
+        if (!s_kept_held && memcmp(&kept, &s_kept, sizeof kept) && now - kept_changed > 1500000 && now >= kept_retry_at
             && !kept_save(&kept))
             kept_retry_at = now + 10000000;
         if (memcmp(&level, &want_level, sizeof level)) {
             want_level = level;
             level_changed = now;
         }
-        if (memcmp(&level, &s_level, sizeof level) && now - level_changed > 1500000 && now >= level_retry_at
+        if (!s_level_held && memcmp(&level, &s_level, sizeof level) && now - level_changed > 1500000 && now >= level_retry_at
             && !level_save(&level))
             level_retry_at = now + 10000000;
 

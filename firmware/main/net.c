@@ -135,6 +135,11 @@ static void saved_store(void)
             if (err == ESP_OK) err = nvs_set_i16(h, "off", s_saved.offset_min);
         } else {
             err = nvs_erase_all(h);     /* this namespace only */
+            /* if that fails, at least leave no network to go back to after a restart */
+            if (err != ESP_OK && nvs_set_str(h, "ssid", "") == ESP_OK) {
+                nvs_set_str(h, "pass", "");
+                nvs_commit(h);
+            }
         }
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);

@@ -275,6 +275,7 @@ bool portal_form_type(const char *value)
 {
     static const char form[] = "application/x-www-form-urlencoded";
     if (strncmp(value, form, sizeof form - 1)) return false;
-    const char after = value[sizeof form - 1];
-    return !after || after == ';' || after == ' ';
+    const char *after = value + sizeof form - 1;
+    while (*after == ' ') after++;
+    return !*after || *after == ';';         /* nothing but parameters may follow */
 }
