@@ -123,7 +123,8 @@ static void balance_step(world_t *w, float dt)
 
     const float side = hypotf(lean[0], lean[1]);
     const float reach = bal_reach(b->deg);
-    const float px = side > 1e-5f ? lean[0] / side * reach : 0, py = side > 1e-5f ? lean[1] / side * reach : 0;
+    float px = side > 1e-5f ? lean[0] / side * reach : 0, py = side > 1e-5f ? lean[1] / side * reach : 0;
+    if (side <= 1e-5f && lean[2] < 0) py = reach;       /* turned right over is as far off as can be, not level */
     /* a little slack, so that what is left of the wobble does not move it at all */
     const float away = hypotf(px - b->tx, py - b->ty);
     if (away > 1.0f) {
@@ -935,6 +936,7 @@ void world_keep(const world_t *w, kept_t *k)
     const apps_t *a = &w->app;
     memset(k, 0, sizeof *k);
     memcpy(k->pet, a->old_pet, sizeof k->pet);
+    k->balance_best_ms = a->old_best_ms;
     k->bright = (uint8_t)a->ctl.bright;
     k->volume = (uint8_t)a->ctl.volume;
     k->quiet = a->ctl.quiet;
@@ -946,6 +948,9 @@ void world_restore(world_t *w, const kept_t *k)
 {
     apps_t *a = &w->app;
     memcpy(a->old_pet, k->pet, sizeof a->old_pet);
+    /* a best saved before the level had its own record; that record, loaded after this, wins */
+    a->old_best_ms = k->balance_best_ms;
+    a->bal.best = k->balance_best_ms / 1000.0f;
     if (k->bright >= 25 && k->bright <= 100) {      /* zero: nothing was ever saved */
         a->ctl.bright = k->bright;
         a->ctl.volume = k->volume <= 100 ? k->volume : 60;

@@ -172,6 +172,7 @@ static void test_level_feel(void)
             if (got < 0 && x >= target * .9f) got = g.next_frame - 1.0 / 60;
             over = fmax(over, (x - target) / target);
         }
+        CHECK(got >= 0, "a swing never reached the glass");
         if (got - first_read > worst_swing) worst_swing = got - first_read;
 
         /* a slow lean: how far behind the true angle the ball runs, as time */
@@ -293,6 +294,20 @@ static void test_balance(void)
         CHECK(fabsf(b->x - .61f * BAL_EDGE) < 3 && fabsf(b->y) < 3, "way %d, 10 degrees right: %.1f %.1f", i, b->x, b->y);
     }
 
+    /* set level upright, then turned right over: at the edge, not in the middle */
+    world_set_gravity(&w, 0, 1, 0, true);
+    run(&w, 1, .016f);
+    tap(&w, 100, 100);
+    run(&w, 1, .016f);
+    world_set_gravity(&w, 0, -1, 0, true);
+    run(&w, 4, .016f);
+    CHECK(b->deg > 179 && hypotf(b->x, b->y) > BAL_EDGE - 3 && !b->won, "upside down: %.1f degrees, ball at %.1f %.1f",
+          b->deg, b->x, b->y);
+    world_set_gravity(&w, way[1][0], way[1][1], way[1][2], true);
+    run(&w, 1, .016f);
+    tap(&w, 100, 100);
+    run(&w, 5, .016f);
+
     /* left lying it wins nothing for time, and throws its confetti only once */
     world_go(&w, VIEW_HOME, 0, 0);
     world_go(&w, VIEW_BALANCE, 0, 0);
@@ -311,6 +326,17 @@ static void test_balance(void)
     CHECK(again.app.level_set && again.app.level_used && fabsf(again.app.level[2] + 1) < .001f
           && fabsf(again.app.bal.best - best) < .01f, "restore level");
     CHECK(sizeof(kept_t) == 12, "kept_t changed size: everybody's settings would be lost (%zu)", sizeof(kept_t));
+
+    /* a best saved by the older app, before the level had a record of its own */
+    kept_t old = { .balance_best_ms = 5000, .bright = 80 }, back;
+    world_init(&again, SCENE_SUNSET, 0, 7);
+    world_restore(&again, &old);
+    world_keep_level(&again, &k);
+    world_keep(&again, &back);
+    CHECK(k.best_ms == 5000 && back.balance_best_ms == 5000, "the old best was lost: %u %u", (unsigned)k.best_ms,
+          (unsigned)back.balance_best_ms);
+    world_go(&again, VIEW_BALANCE, 0, 0);
+    CHECK(fabsf(again.app.bal.best - 5) < .01f, "the old best is not shown: %.1f", again.app.bal.best);
 }
 
 static int inked(const uint8_t *ink, int x, int y) { return ink[y * INK_PX + x] != 0; }

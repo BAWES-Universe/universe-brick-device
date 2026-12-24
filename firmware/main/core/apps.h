@@ -119,6 +119,7 @@ typedef struct {
     draw_t draw;
     spinner_t spin;
     uint8_t old_pet[3];             /* the Pet app's three numbers, kept as they were saved */
+    uint32_t old_best_ms;           /* Balance's best where the older app saved it, likewise */
     bubbles_t bubbles;
     controls_t ctl;
     ink_t ink;
