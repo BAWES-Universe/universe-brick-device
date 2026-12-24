@@ -36,7 +36,7 @@ This is the start of a [Universe](https://universe.bawes.net) Brick you can carr
 > [!IMPORTANT]
 > **Early days.** The Brick **cannot talk yet**, and **linking it to your Universe account is not available yet**. Some of the linking code is here, but there is no server for it, so the link screen only says "Not ready yet".
 >
-> Version 0.6.3 went onto a real board on 24 December 2026 and ran without errors. In a timed run with a song playing, the home screen and the apps drew at 50 or more frames a second, except for a moment while the spinner's arms blur (about 40). Not yet confirmed on a real board: setting up Wi-Fi, the charging and low battery display, which way tilting slides things, and how loud it is.
+> Version 0.6.3 went onto a real board on 24 December 2026 and ran without errors. The code here has since had fixes from review, which are tested on a PC and built but have not been run on a board. In a timed run with a song playing, the home screen and the apps drew at 50 or more frames a second, except for a moment while the spinner's arms blur (about 40). Not yet confirmed on a real board: setting up Wi-Fi, the charging and low battery display, which way tilting slides things, and how loud it is.
 
 ![The Brick at home, the app ring, the spinner, Balance, Music, being tickled, Draw and Flappy Brick](docs/images/screens.png)
 
@@ -77,7 +77,7 @@ Your scene, best scores, drawing and settings are kept when you restart. The dra
 ## Wi-Fi and the clock
 
 1. On the home screen, swipe down beside the Brick and tap the **Wi-Fi** button.
-2. Scan the code on the Brick with your phone. The phone joins the Brick's own network and opens a setup page. If your phone cannot scan it, wait 20 seconds and the screen shows the network name, password and address.
+2. Scan the code on the Brick with your phone. The phone joins the Brick's own network and opens a setup page. If your phone cannot scan it, wait 20 seconds and the screen shows the network name, password and address. If the phone joins but no page opens, the screen shows the address after 20 seconds: type it into the phone's browser.
 3. Pick your Wi-Fi and type its password. The Brick tells you whether it worked.
 
 The home screen then shows the time, in your phone's time zone. Apart from your network and two public time servers (`pool.ntp.org` and `time.google.com`), the Brick talks to nothing. Wi-Fi is off while it sleeps. To forget the network, hold the Wi-Fi button for two seconds (it asks first).
