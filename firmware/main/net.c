@@ -28,6 +28,8 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "lwip/apps/sntp.h"
+#include "lwip/dns.h"
 #include "lwip/inet.h"
 #include "nvs.h"
 
@@ -50,7 +52,7 @@
 #define NAMESPACE "net"
 
 typedef enum {
-    MSG_REQUEST, MSG_SLEEP, MSG_AP_UP, MSG_PHONE_CAME, MSG_PHONE_LEFT, MSG_SCANNED, MSG_JOINED_AP,
+    MSG_REQUEST, MSG_AP_UP, MSG_PHONE_CAME, MSG_PHONE_LEFT, MSG_SCANNED, MSG_JOINED_AP,
     MSG_GOT_IP, MSG_LOST, MSG_TIME, MSG_SUBMITTED, MSG_SCAN,
 } msg_type_t;
 
@@ -80,6 +82,7 @@ static int64_t s_retry_at, s_got_ip_at, s_lost_at, s_listed_at;
 static bool s_unsaved;              /* the last save or erase did not take: tried again */
 static int64_t s_store_at;
 static bool s_on_saved;             /* the network last joined is the remembered one */
+static atomic_bool s_want_asleep;   /* the screen's word; a flag, so that it cannot be lost */
 static int s_dns = -1;
 static esp_netif_t *s_ap_netif;
 static atomic_bool s_scanning;
@@ -268,10 +271,20 @@ static void rejoin_saved(void)
     join(&s_saved);
 }
 
+/* The last network's answer for the time server must not count for this one. */
+static esp_err_t forget_names(void *ctx)
+{
+    (void)ctx;
+    dns_clear_cache();
+    sntp_setserver(0, NULL);            /* the address it had; this drops the name too */
+    sntp_setservername(0, TIME_SERVER);
+    return ESP_OK;
+}
+
 static void ask_time(void)
 {
     s_asked_at = now_ms();
-    if (s_second) esp_sntp_setservername(0, TIME_SERVER);
+    esp_netif_tcpip_exec(forget_names, NULL);
     s_second = false;
     if (!s_sntp) {
         s_sntp = esp_netif_sntp_start() == ESP_OK;
@@ -554,7 +567,6 @@ static void handle(const msg_t *m)
         if (m->value & NETREQ_CLOSE) close_setup();
         if (m->value & NETREQ_SETUP) open_setup();
         return;
-    case MSG_SLEEP: sleep_radio(m->value != 0); return;
     case MSG_AP_UP: {
         if (!s_ap) return;
         if (!setup_page_start(&PAGE_HOST)) {
@@ -715,6 +727,7 @@ static void net_task(void *arg)
         msg_t m;
         if (xQueueReceive(s_queue, &m, pdMS_TO_TICKS(TICK_MS)) == pdTRUE) handle(&m);
         else check_still_joined();      /* only when nothing is waiting to be read */
+        sleep_radio(atomic_load(&s_want_asleep));
         dns_serve();
         watch_time();
         const int64_t now = now_ms();
@@ -752,7 +765,7 @@ void net_request(unsigned requests)
     if (requests) post(MSG_REQUEST, (int)requests);
 }
 
-void net_sleep(bool asleep) { post(MSG_SLEEP, asleep); }
+void net_sleep(bool asleep) { atomic_store(&s_want_asleep, asleep); }
 
 void net_status(netview_t *out)
 {
