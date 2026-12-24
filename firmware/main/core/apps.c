@@ -693,7 +693,7 @@ size_t ink_pack(const uint8_t *ink, uint8_t *out, size_t room)
 
 bool ink_take(ink_keep_t *k, const ink_t *ink, size_t room)
 {
-    const uint8_t *page = ink->left_px ? ink->left_px : ink->px;
+    const uint8_t *page = ink->left_px;     /* only the page as it was left, never the one being drawn on */
     if (!page || ink->left_at <= k->taken) return true;
     k->taken = ink->left_at;
     const size_t n = ink_pack(page, k->spare, room);    /* a cleared page packs small and is kept too */

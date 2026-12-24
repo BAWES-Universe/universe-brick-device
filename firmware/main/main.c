@@ -303,12 +303,19 @@ static bool kept_save(const kept_t *k)
    kept before it stays. */
 #define INK_SAVED_MAX 16000
 
-static void ink_load(world_t *w)
+/* False if a kept drawing may be there that could not be read: nothing must then be written over it. */
+static bool ink_load(world_t *w)
 {
     size_t size = INK_SAVED_MAX;
     uint8_t *packed = heap_caps_malloc(INK_SAVED_MAX, MALLOC_CAP_SPIRAM);
-    if (packed && s_nvs_ok && nvs_get_blob(s_nvs, "ink", packed, &size) == ESP_OK) world_load_ink(w, packed, size);
+    if (!packed || !s_nvs_ok) {
+        free(packed);
+        return false;
+    }
+    const esp_err_t err = nvs_get_blob(s_nvs, "ink", packed, &size);
+    if (err == ESP_OK) world_load_ink(w, packed, size);
     free(packed);
+    return err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND;
 }
 
 static bool ink_save(const uint8_t *packed, size_t size)
@@ -420,11 +427,12 @@ void app_main(void)
     uint8_t *ink_left = heap_caps_malloc(INK_PX * INK_PX, MALLOC_CAP_SPIRAM);
     ink_keep_t ink_keep = { .held = heap_caps_malloc(INK_SAVED_MAX, MALLOC_CAP_SPIRAM),
                             .spare = heap_caps_malloc(INK_SAVED_MAX, MALLOC_CAP_SPIRAM) };
-    const bool ink_can_keep = ink && ink_left && ink_keep.held && ink_keep.spare;
     world_set_ink(&world, ink);
+    if (!ink) ESP_LOGE(TAG, "Not enough memory for drawing");
+    const bool ink_read = ink && ink_load(&world);
+    const bool ink_can_keep = ink_read && ink_left && ink_keep.held && ink_keep.spare;
     if (ink_can_keep) world_set_ink_copy(&world, ink_left);
-    if (ink) ink_load(&world);
-    else ESP_LOGE(TAG, "Not enough memory for drawing");
+    else if (ink) ESP_LOGW(TAG, "Drawings will not be saved until a restart: low memory, or the saved one did not load");
     render_init(&render, fb, bg, load_scene);
     button_start();
     battery_start();

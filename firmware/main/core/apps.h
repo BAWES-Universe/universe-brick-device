@@ -126,8 +126,9 @@ typedef struct {
 
 #define INK_RETRY_US 10000000
 
-/* Packs the page that was left, if Draw was left since it was last packed; call with the world held
-   still. Returns false only if it was due and is too busy to fit: what was held before stays. */
+/* Packs the copy of the page that was left, if Draw was left since it was last packed; call with the
+   world held still. Without room for a copy (world_set_ink_copy) nothing is packed. Returns false only
+   if it was due and is too busy to fit: what was held before stays. */
 bool ink_take(ink_keep_t *k, const ink_t *ink, size_t room);
 bool ink_write_due(const ink_keep_t *k, int64_t now_us);
 void ink_wrote(ink_keep_t *k, bool ok, int64_t now_us);

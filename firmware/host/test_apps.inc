@@ -244,7 +244,13 @@ static void test_draw(void)
     CHECK(ink_unpack(k.held, k.len, back) && inked(back, 300, 250) && !inked(back, 80, 250), "the newer page was not taken");
     ink_wrote(&k, true, 2000);
     CHECK(!ink_write_due(&k, INT64_MAX), "written twice");
-
+    /* with nowhere to copy the page as it is left, the live one is never packed in its place */
+    world_set_ink_copy(&w, NULL);
+    world_go(&w, VIEW_DRAW, 0, 0);
+    world_touch_down(&w, 320, 200, w.now);
+    world_touch_up(&w, w.now + .03);
+    world_go(&w, VIEW_HOME, 0, 0);
+    CHECK(ink_take(&k, &w.app.ink, sizeof one) && !ink_write_due(&k, INT64_MAX), "the live page was packed");
 }
 
 static void test_bubbles_pet_controls(void)
