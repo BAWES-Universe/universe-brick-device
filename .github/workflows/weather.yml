@@ -6,11 +6,8 @@ on:
   schedule:
     - cron: "17 * * * *"    # not on the hour, as MET Norway asks
   workflow_dispatch:
-permissions:
-  contents: write           # the heartbeat branch, below
-  actions: write            # keeping this workflow switched on
-  pages: write
-  id-token: write
+# Each job has only what it needs: the one that reads from outside can change nothing here.
+permissions: {}
 concurrency:
   group: weather-sheet
   cancel-in-progress: false
@@ -18,8 +15,8 @@ jobs:
   sheet:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment:
-      name: github-pages
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v6
       - uses: actions/cache/restore@v5
@@ -36,13 +33,36 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: public
+  publish:
+    needs: sheet
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    steps:
       - uses: actions/deploy-pages@v5
-      # GitHub switches timed workflows off in a public repository with no activity for 60 days.
+  # GitHub switches timed workflows off in a public repository with no activity for 60 days. This runs
+  # whether or not the sheet was made.
+  stay-on:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write           # the heartbeat branch, below
+      actions: write            # keeping this workflow switched on
+    steps:
+      - uses: actions/checkout@v6
       - name: stay switched on
-        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/weather.yml/enable"
+        run: |
+          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/weather.yml"
+          # switched off by a person while this ran: it stays off
+          if [ "$(gh api "$workflow" --jq .state)" != disabled_manually ]; then
+            gh api -X PUT "$workflow/enable"
+          fi
       # A commit a month, on a branch of its own: main may only be changed by a pull request.
       - name: heartbeat
         if: always()

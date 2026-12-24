@@ -8,6 +8,10 @@ city. The firmware in this repository does not read it yet.
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).** The job shortens each forecast to one
 temperature and one of six skies.
 
+The sheet is remade every hour, but one city is asked for at most once in three hours, as MET Norway
+asks for places outside the Nordic region. A city whose requests fail keeps its last answer for nine
+hours.
+
 The job is `.github/workflows/weather.yml`, the script `make_sheet.py`, and the cities are in
 `../tools/cities.txt`. The sheet is at
 `https://bawes-universe.github.io/universe-brick-device/weather.txt`.

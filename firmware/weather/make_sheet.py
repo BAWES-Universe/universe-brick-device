@@ -6,15 +6,16 @@ The sheet (firmware/main/core/weather.h reads it):
     30 24 clear                     city number, whole degrees, sky
 
 Weather data from MET Norway (https://api.met.no), CC BY 4.0. Their rules, kept here: a
-User-Agent that names the project, If-Modified-Since, Expires honoured, under 5 requests a second,
-4 decimals at most. Only the standard library is used.
+User-Agent that names the project, If-Modified-Since, Expires honoured, a place asked for at most
+once in three hours, under 5 requests a second, 4 decimals at most. Only the standard library is
+used.
 """
 import argparse
 import calendar
 import email.utils
 import gzip
 import json
-import os
+import math
 import pathlib
 import sys
 import time
@@ -25,7 +26,8 @@ AGENT = "UniverseBrickWeather/1.0 https://github.com/BAWES-Universe/universe-bri
 API = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
 GAP_S = 0.25            # between two requests: 4 a second
 TIMEOUT_S = 15
-KEEP_S = 3 * 60 * 60    # a city that fails keeps its last answer this long
+ASK_S = 3 * 60 * 60     # one city is not asked for again sooner, outside the Nordics MET asks for this
+KEEP_S = 9 * 60 * 60    # a city that fails keeps its last answer this long: two more tries fit
 HOURS = 30              # of the forecast kept between runs
 RUN_S = 20 * 60         # give up asking after this; what is left keeps its last answer
 SHEET_MAX = 8192        # the most the device takes
@@ -67,8 +69,13 @@ def hours_of(body):
         span = data.get("next_1_hours") or data.get("next_6_hours")
         if not span:
             continue
+        degrees = data["instant"]["details"].get("air_temperature")
+        symbol = span["summary"]["symbol_code"]
+        # a step without a real number or a sky is left out: kept, it would stop the whole sheet
+        if not isinstance(degrees, (int, float)) or not math.isfinite(degrees) or not isinstance(symbol, str):
+            continue
         at = calendar.timegm(time.strptime(step["time"], "%Y-%m-%dT%H:%M:%SZ"))
-        out.append([at, data["instant"]["details"]["air_temperature"], span["summary"]["symbol_code"]])
+        out.append([at, degrees, symbol])
         if len(out) >= HOURS:
             break
     if not out:
@@ -134,11 +141,12 @@ def main():
     for number, lat, lon in cities(args.cities):
         known = state.get(str(number), {})
         now = time.time()
-        if now < known.get("expires", 0) or refused or now - start > RUN_S:
+        if now < known.get("expires", 0) or now - known.get("asked", 0) < ASK_S or refused or now - start > RUN_S:
             continue
         asked += 1
+        known = state[str(number)] = {**known, "asked": now}      # a failed try counts too
         try:
-            state[str(number)] = ask(args.api, lat, lon, known)
+            state[str(number)] = {**ask(args.api, lat, lon, known), "asked": now}
         except urllib.error.HTTPError as error:
             failed += 1
             # told to slow down or to stop: no more requests in this run
