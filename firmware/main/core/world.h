@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "apps.h"
 #include "brick_art.h"
 
 #define SCREEN_PX 466
@@ -21,13 +22,20 @@
 #define WALLS 3
 #define FLAPPY_X 160.0f     /* where the flying Brick stays, left to right */
 #define APPS_R 168.0f       /* radius of the app ring */
-#define APP_COUNT 1         /* only what is built: Flappy Brick */
+#define APP_COUNT 8         /* in the mock's order, without what needs Universe */
 #define SEL_NONE (-1)
 #define SEL_HOME (-2)       /* the middle of the ring */
 
 typedef enum { SCENE_SUNSET, SCENE_NIGHT, SCENE_RAIN, SCENE_BLACK, SCENE_COUNT } scene_t;
 
-typedef enum { VIEW_HOME, VIEW_APPS, VIEW_FLAPPY } view_t;
+/* the apps are in ring order, starting at VIEW_FIRST_APP */
+typedef enum {
+    VIEW_HOME, VIEW_APPS,
+    VIEW_BALANCE, VIEW_DRAW, VIEW_MUSIC, VIEW_CALC, VIEW_FOCUS, VIEW_PET, VIEW_FLAPPY, VIEW_BUBBLES,
+    VIEW_CONTROLS,
+    VIEW_COUNT
+} view_t;
+#define VIEW_FIRST_APP VIEW_BALANCE
 
 typedef struct {
     float x, y, vx, vy;
@@ -46,7 +54,7 @@ typedef struct {
 /* a falling square: a heart while petted, or confetti when the flying Brick hits something */
 typedef struct {
     float x, y, vx, vy, life, size;
-    uint8_t color;          /* 0..4, see render.c; 0 is the heart pink */
+    uint8_t color;          /* see render.c; 0 is the heart pink, 5 the sleep square */
 } brick_bit_t;
 
 typedef struct {
@@ -71,10 +79,16 @@ typedef struct {
     float tilt_x, tilt_y;   /* smoothed tilt, -1..1 */
     float tilt_tx, tilt_ty; /* tilt asked for by the motion sensor */
     float dizzy;            /* seconds of dizziness left */
+    bool dozing;            /* eyes shut, little squares drifting up: the screen is dimmed or off */
     float blink_t;
     uint32_t rng;
 
     flappy_t game;
+    apps_t app;
+    double clock;           /* steady seconds from the board, also while asleep */
+    float level_x, level_y; /* true tilt from level, 1 at about 25 degrees */
+    float level_tx, level_ty;
+    view_t resume;          /* where to go back to on waking */
     int sel;                /* what the finger is over on the app ring */
     double ring_at;         /* when the ring opened, for its little entrance */
     float wipe_x, wipe_y;   /* a new screen opens as a circle from here */
@@ -101,8 +115,30 @@ void world_touch_up(world_t *w, double t);
 
 void world_set_tilt(world_t *w, float x, float y);
 void world_shake(world_t *w);
+/* The screen is about to dim: go home and fall asleep. */
+void world_doze(world_t *w);
+/* Eyes open with a small bounce. Does nothing if it was not dozing. */
+void world_wake(world_t *w);
 /* The side button, read every frame. A short press moves between home, the ring and the game. */
 void world_button(world_t *w, bool pressed, double t);
 /* Where an app sits on the ring. */
 void world_app_spot(int i, float *x, float *y);
+const char *world_app_name(int i);
+void world_set_level(world_t *w, float x, float y);
+/*
+ * Keeps going what keeps going behind other screens and while asleep: the focus timer and the
+ * pet. Returns true when something should wake the screen.
+ */
+bool world_background(world_t *w, double clock, float dt);
+/* True when the app itself is a reason to stay awake, though nobody touches the screen. */
+bool world_busy(const world_t *w);
+/* The drawing's memory, INK_PX * INK_PX bytes, blank or holding a kept drawing. */
+void world_set_ink(world_t *w, uint8_t *ink);
+/* Room for INK_PX * INK_PX more, where the page is copied as Draw is left, for saving. */
+void world_set_ink_copy(world_t *w, uint8_t *left);
+/* Puts a kept drawing (ink_pack's bytes) back into the memory given to world_set_ink. */
+bool world_load_ink(world_t *w, const uint8_t *data, size_t len);
+void world_keep(const world_t *w, kept_t *k);       /* what to remember */
+void world_restore(world_t *w, const kept_t *k);    /* after world_init; zeros mean never saved */
+void world_go(world_t *w, view_t view, float x, float y);
 bool world_on_brick(const world_t *w, float x, float y);

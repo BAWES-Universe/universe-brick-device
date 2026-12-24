@@ -7,6 +7,8 @@
 
 #include <stdbool.h>
 
+#include "power.h"        /* how much counts as movement */
+
 /*
  * Which way the chip is mounted is not known until it runs on the real board.
  * These two lines are the only place to change: screen x grows to the right, screen y grows down.
@@ -27,6 +29,11 @@ typedef struct {
     int jolts;
     float since_jolt, cooldown;
     float tilt_x, tilt_y;    /* result, -1..1 */
+    float level_x, level_y;  /* result: tilt from true level, -1..1 */
+    float face_z;            /* result: gravity across the screen, in g */
+    float sx, sy, sz;        /* how it was lying a moment ago */
+    float dx, dy, dz;        /* smoothed distance from that */
+    bool moving;             /* result: being moved or picked up right now */
 } motion_t;
 
 void motion_init(motion_t *m);

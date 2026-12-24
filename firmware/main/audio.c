@@ -1,0 +1,131 @@
+#include "audio.h"
+
+#include <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "bsp/esp-bsp.h"
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+#include "es8311_codec.h"
+#include "esp_codec_dev.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "sound.h"
+
+static const char *TAG = "audio";
+
+#define RATE 22050          /* the board package's own I2S rate */
+#define BLOCK 256           /* samples per write, 11.6 ms */
+#define LEAD_BLOCKS 3       /* 35 ms of nothing while the amplifier wakes */
+#define AMP_OFF_AFTER (3 * RATE)
+#define IDLE_POLL_MS 10
+/* The codec's own level, 0 to 100 (85 is about -7 dB). Not heard on a real board yet: change it here. */
+#define CODEC_VOLUME 85
+#define TASK_STACK 6144      /* 6 KB until the board has shown how much the codec set-up uses */
+#define TASK_PRIORITY 7     /* above the drawing task (6), so the speaker is fed while the screen draws */
+#define ES8311_I2C_ADDRESS (ES8311_CODEC_DEFAULT_ADDR >> 1)
+
+static int16_t s_block[BLOCK];          /* internal memory, taken once */
+static atomic_bool s_ready;
+static atomic_uint s_stack_spare;
+
+static void amp(bool on)
+{
+    gpio_set_level(BSP_POWER_AMP_IO, on);
+}
+
+static esp_codec_dev_handle_t speaker_start(void)
+{
+    /* The board package stops the whole program if the codec does not answer, so ask first. */
+    if (i2c_master_probe(bsp_i2c_get_handle(), ES8311_I2C_ADDRESS, 100) != ESP_OK) {
+        ESP_LOGE(TAG, "Speaker codec does not answer: no sound");
+        return NULL;
+    }
+    esp_codec_dev_handle_t dev = bsp_audio_codec_speaker_init();
+    if (!dev) return NULL;
+
+    /* Opening the codec switches the amplifier on while it is still settling. Hold the pin low through that. */
+    gpio_hold_en(BSP_POWER_AMP_IO);
+    esp_codec_dev_sample_info_t fs = { .bits_per_sample = 16, .channel = 1, .sample_rate = RATE };
+    const int err = esp_codec_dev_open(dev, &fs);
+    amp(false);
+    gpio_hold_dis(BSP_POWER_AMP_IO);
+    if (err != ESP_CODEC_DEV_OK || esp_codec_dev_set_out_vol(dev, CODEC_VOLUME) != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "Speaker did not start: no sound");
+        amp(false);
+        return NULL;
+    }
+    return dev;
+}
+
+static void audio_task(void *arg)
+{
+    (void)arg;
+    esp_codec_dev_handle_t dev = speaker_start();
+    if (!dev) {
+        vTaskDelete(NULL);
+        return;
+    }
+    s_ready = true;
+    ESP_LOGI(TAG, "Speaker started, internal free %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+
+    bool amp_on = false;
+    int silent = 0, failures = 0;
+    for (;;) {
+        s_stack_spare = (unsigned)uxTaskGetStackHighWaterMark(NULL);
+        if (!amp_on && !sound_busy()) {
+            vTaskDelay(pdMS_TO_TICKS(IDLE_POLL_MS));
+            continue;
+        }
+        sound_render(s_block, BLOCK, RATE);
+        bool loud = false;
+        for (int i = 0; i < BLOCK && !loud; i++) loud = s_block[i] != 0;
+
+        if (loud) {
+            silent = 0;
+            if (!amp_on) {
+                static int16_t nothing[BLOCK];
+                amp(true);
+                amp_on = true;
+                for (int i = 0; i < LEAD_BLOCKS; i++) esp_codec_dev_write(dev, nothing, sizeof nothing);
+            }
+        } else if (silent < AMP_OFF_AFTER) {
+            silent += BLOCK;
+        }
+        const int err = esp_codec_dev_write(dev, s_block, sizeof s_block);     /* waits for room: this sets the pace */
+        if (amp_on && silent >= AMP_OFF_AFTER) {
+            amp(false);
+            amp_on = false;
+        }
+
+        if (err == ESP_CODEC_DEV_OK) {
+            failures = 0;
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(IDLE_POLL_MS));
+            if (++failures == 100) {
+                ESP_LOGE(TAG, "Speaker stopped taking sound");
+                amp(false);
+                s_ready = false;
+                vTaskDelete(NULL);
+                return;
+            }
+        }
+    }
+}
+
+void audio_start(void)
+{
+    static bool started;
+    if (started) return;
+    started = true;
+    if (xTaskCreate(audio_task, "audio", TASK_STACK, NULL, TASK_PRIORITY, NULL) != pdPASS)
+        ESP_LOGE(TAG, "Audio task did not start: no sound");
+}
+
+bool audio_ready(void) { return s_ready; }
+
+unsigned audio_stack_spare(void) { return s_stack_spare; }

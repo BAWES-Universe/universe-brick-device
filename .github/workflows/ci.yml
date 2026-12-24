@@ -42,4 +42,6 @@ jobs:
           cmake -S firmware/host -B build-host -DLVGL_DIR="$RUNNER_TEMP/lvgl" -DSANITIZE=ON
           cmake --build build-host -j "$(nproc)"
       - name: Run tests
-        run: ./build-host/brick_test
+        run: |
+          ./build-host/brick_test
+          ./build-host/test_sound

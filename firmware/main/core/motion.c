@@ -19,6 +19,9 @@ bool motion_feed(motion_t *m, float ax, float ay, float az, float dt)
         m->fx = m->rx = m->gx = ax;
         m->fy = m->ry = m->gy = ay;
         m->fz = m->rz = m->gz = az;
+        m->sx = ax;
+        m->sy = ay;
+        m->sz = az;
         return false;
     }
 
@@ -34,6 +37,20 @@ bool motion_feed(motion_t *m, float ax, float ay, float az, float dt)
     (void)dz;
     m->tilt_x = clamp1(TILT_SCREEN_X(dx, dy, dz) / TILT_FULL_G);
     m->tilt_y = clamp1(TILT_SCREEN_Y(dx, dy, dz) / TILT_FULL_G);
+    m->level_x = clamp1(TILT_SCREEN_X(m->fx, m->fy, m->fz) / TILT_FULL_G);
+    m->level_y = clamp1(TILT_SCREEN_Y(m->fx, m->fy, m->fz) / TILT_FULL_G);
+    m->face_z = m->fz;
+
+    /* Movement: the reading has to sit away from where it was, on one side, for a moment.
+       Vibration goes both ways and averages out; a hand picking it up does not. */
+    const float ks = fminf(1, dt / MOVE_SMOOTH_S), km = fminf(1, dt / MOVE_REST_S);
+    m->dx += (ax - m->sx - m->dx) * ks;
+    m->dy += (ay - m->sy - m->dy) * ks;
+    m->dz += (az - m->sz - m->dz) * ks;
+    m->sx += (ax - m->sx) * km;
+    m->sy += (ay - m->sy) * km;
+    m->sz += (az - m->sz) * km;
+    m->moving = m->dx * m->dx + m->dy * m->dy + m->dz * m->dz > MOVE_G * MOVE_G;
 
     /* A shake is three strong jolts, each roughly opposite to the one before, close together. */
     const float hx = ax - m->gx, hy = ay - m->gy, hz = az - m->gz;
