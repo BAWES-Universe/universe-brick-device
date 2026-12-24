@@ -461,10 +461,12 @@ static void on_pairing(link_t *l, const cJSON *o)
     if (l->phase != STARTING) return;
     const cJSON *code = cJSON_GetObjectItemCaseSensitive(o, "code");
     const cJSON *url = cJSON_GetObjectItemCaseSensitive(o, "link");
-    if (!token(o, "deviceCode", l->device_code, sizeof l->device_code) || !cJSON_IsString(code) || !cJSON_IsString(url)
+    char device[LINK_ID_ROOM];
+    if (!token(o, "deviceCode", device, sizeof device) || !cJSON_IsString(code) || !cJSON_IsString(url)
         || strlen(code->valuestring) != 6 || strspn(code->valuestring, "0123456789") != 6
         || !url->valuestring[0] || strlen(url->valuestring) >= LINK_URL_ROOM)
         return;
+    memcpy(l->device_code, device, sizeof l->device_code);
     memcpy(l->v.code, code->valuestring, 7);
     memcpy(l->v.url, url->valuestring, strlen(url->valuestring) + 1);
     l->expires_at = l->now + (int64_t)(number(o, "expiresIn", 600, 10, 3600) * 1000);
