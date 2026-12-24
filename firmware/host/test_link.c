@@ -645,6 +645,19 @@ static void singles(void)
     run(&b, &g, 5);
     CHECK(v->linked && v->n == 0 && v->front == 0, "none");
 
+    /* a swipe made over a list that has changed since chooses nothing */
+    link_up(&b, &g, 3, 5);
+    v = link_view(&b.l);
+    const unsigned list = v->bricks_rev;
+    g.n_bricks = 2;
+    gw_linked(&g, "bricks");
+    run(&b, &g, 2);
+    const int was_front = v->front;
+    link_request(&b.l, LINKREQ_FRONT | LINKREQ_SEEN(list), 1);
+    CHECK(v->bricks_rev != list && v->front == was_front, "a swipe over the old list was taken: %d", v->front);
+    link_request(&b.l, LINKREQ_FRONT | LINKREQ_SEEN(v->bricks_rev), 1);
+    CHECK(v->front == 1, "a swipe over this list: %d", v->front);
+
     /* a new list while a swipe waits to be kept: what is kept agrees with what is shown */
     link_up(&b, &g, 3, 5);
     v = link_view(&b.l);
@@ -894,6 +907,14 @@ static void singles(void)
     CHECK(v->confirm_rev != first && !strcmp(v->owner, "Sam"), "a new question");
     link_request(&b.l, LINKREQ_YES | LINKREQ_SEEN(first), 0);
     CHECK(v->stage == LINKV_CONFIRM && b.l.s.stage == LINK_KEPT_NONE, "an old Yes was taken");
+    /* the same approval with other words is another question; said again unchanged, it is not */
+    const unsigned second = v->confirm_rev;
+    hear(&b, "{\"t\":\"confirm\",\"approval\":\"another\",\"owner\":\"Sam\",\"bricks\":[]}");
+    CHECK(v->confirm_rev == second, "asked again in the same words");
+    hear(&b, "{\"t\":\"confirm\",\"approval\":\"another\",\"owner\":\"Kim\",\"bricks\":[]}");
+    CHECK(v->confirm_rev != second && !strcmp(v->owner, "Kim"), "other words under one approval");
+    link_request(&b.l, LINKREQ_YES | LINKREQ_SEEN(second), 0);
+    CHECK(v->stage == LINKV_CONFIRM && b.l.s.stage == LINK_KEPT_NONE, "a Yes to the old words was taken");
     link_request(&b.l, LINKREQ_YES | LINKREQ_SEEN(v->confirm_rev), 0);
     CHECK(v->stage == LINKV_SENDING && !strcmp(b.nv_s.approval, "another"), "the new Yes");
 

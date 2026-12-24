@@ -435,6 +435,21 @@ static void on_linked(link_t *l, const cJSON *o)
     note(l, newly ? "linked" : "signed in");
 }
 
+/* What the question shows, in one number: the same approval may come with other words. */
+static uint32_t shown_question(const linkview_t *v)
+{
+    uint32_t h = 2166136261u;
+#define MIX(byte) (h = (h ^ (uint8_t)(byte)) * 16777619u)
+    for (const char *p = v->owner; *p; p++) MIX(*p);
+    MIX(0), MIX(v->n), MIX(v->more);
+    for (int i = 0; i < v->n; i++) {
+        for (const char *p = v->brick[i].name; *p; p++) MIX(*p);
+        MIX(0), MIX(v->brick[i].color);
+    }
+#undef MIX
+    return h;
+}
+
 static void on_confirm(link_t *l, const cJSON *o)
 {
     if (l->phase != WATCHING && l->phase != AGAIN) return;
@@ -454,7 +469,8 @@ static void on_confirm(link_t *l, const cJSON *o)
         if (l->expires_at <= l->now) l->expires_at = l->now + 600000;       /* not known after a restart */
         if (!keep(l)) return;
     }
-    if (strcmp(approval, l->approval)) l->v.confirm_rev = l->v.confirm_rev == 255 ? 1 : (uint8_t)(l->v.confirm_rev + 1);
+    const bool other = strcmp(approval, l->approval) != 0;
+    const uint32_t shown = shown_question(&l->v);
     memcpy(l->approval, approval, sizeof approval);
     shown_name(o, "owner", l->v.owner);
     l->v.n = 0;
@@ -472,6 +488,8 @@ static void on_confirm(link_t *l, const cJSON *o)
         l->v.n++;
     }
     l->v.more = (uint8_t)(more > 255 ? 255 : more);
+    if (other || shown != shown_question(&l->v))
+        l->v.confirm_rev = l->v.confirm_rev == 65535 ? 1 : (uint16_t)(l->v.confirm_rev + 1);
     l->v.bricks_rev++;
     l->phase = WATCHING;
     l->v.stage = LINKV_CONFIRM;
@@ -655,7 +673,10 @@ void link_request(link_t *l, unsigned requests, unsigned front)
         forget(l);
         note(l, "unlinked here");
     }
-    if ((requests & LINKREQ_FRONT) && l->s.stage == LINK_KEPT_LINKED && front < l->b.n && front != l->b.front) {
+    const unsigned seen = requests >> 8;   /* 0: not said */
+    if ((requests & LINKREQ_FRONT) && seen && seen != l->v.bricks_rev) {
+        note(l, "the list changed: the swipe is dropped");
+    } else if ((requests & LINKREQ_FRONT) && l->s.stage == LINK_KEPT_LINKED && front < l->b.n && front != l->b.front) {
         l->b.front = (uint8_t)front;
         l->v.front = (uint8_t)front;
         l->front_at = l->now + LINK_FRONT_WAIT_MS;     /* not now: the new one is still sliding in */
@@ -679,7 +700,6 @@ void link_request(link_t *l, unsigned requests, unsigned front)
     if (l->v.stage == LINKV_CONFIRM && l->device_code[0]) {
         /* pressed while reconnecting: it is kept, and sent when the same question comes again */
         const bool there = l->phase == WATCHING;
-        const unsigned seen = requests >> 8;
         if ((requests & LINKREQ_YES) && seen && seen != l->v.confirm_rev) {
             note(l, "the question changed: asked again");
         } else if (requests & LINKREQ_YES) {

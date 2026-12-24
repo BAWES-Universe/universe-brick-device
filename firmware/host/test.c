@@ -196,13 +196,19 @@ static void test_gestures(void)
         CHECK(w.color == after[i] && w.scene == SCENE_SUNSET, "swipe left %d: colour %d", i, w.color);
         world_set_link(&w, &three);     /* what the board said before it heard of the swipe */
         CHECK(w.color == after[i], "an old word from the board undid the swipe");
-        CHECK(world_take_link_request(&w, &front) == LINKREQ_FRONT && front == (unsigned)((i + 1) % 3), "front %u", front);
+        CHECK(world_take_link_request(&w, &front) == (LINKREQ_FRONT | LINKREQ_SEEN(three.bricks_rev))
+              && front == (unsigned)((i + 1) % 3), "front %u", front);
         three.front = (uint8_t)front;
         world_set_link(&w, &three);
     }
     world_touch_down(&w, 120, 100, 0);
     t = drag(&w, 120, 100, 340, 110, .2f, 0);
     world_touch_up(&w, t);
+    /* the list changes before the board has taken that swipe: it is not carried over */
+    three.bricks_rev++;
+    three.front = 0;
+    world_set_link(&w, &three);
+    CHECK(!(world_take_link_request(&w, &front) & LINKREQ_FRONT) && front == 0, "an old swipe over a new list %u", front);
     CHECK(w.color == 5, "swipe right goes back one, got %d", w.color);
     const linkview_t none = { .lost_rev = 1 };
     world_set_link(&w, &none);
@@ -1278,6 +1284,17 @@ static void test_power_button(void)
     board.in.power_button = false;
     pc_run(600);
     check_woke("moved while the button was still down");
+
+    /* moved awake first, the button pressed while the panel is still starting */
+    press_power(100);
+    pc_run(3000);
+    CHECK(ps.power.state == POWER_ASLEEP, "no sleep before the second held press");
+    board.in.moved = true;
+    pc_run(20);
+    CHECK(ps.power.state == POWER_WAKING, "not on its way up: %d", (int)ps.power.state);
+    press_power(300);
+    pc_run(600);
+    check_woke("pressed while already on the way up");
 
     /* BOOT and a new touch wake it inside the quiet 2 s */
     press_power(100);

@@ -83,7 +83,7 @@ typedef struct {
     uint8_t front;
     uint8_t more;                   /* and how many more there are than these */
     bool update;                    /* Universe wants newer firmware; the link is kept */
-    uint8_t confirm_rev;            /* goes up, never to 0, when the question to confirm is another one */
+    uint16_t confirm_rev;           /* goes up, never to 0, when the question to confirm is another one */
     uint16_t front_rev;             /* goes up when the Brick in front was chosen here, not by a swipe */
     uint16_t bricks_rev;            /* goes up when the list changed */
     uint16_t linked_rev;            /* goes up when a new link is made */
@@ -92,8 +92,9 @@ typedef struct {
 
 /* what the screens ask: bits, each acted on once */
 enum { LINKREQ_BEGIN = 1, LINKREQ_YES = 2, LINKREQ_NO = 4, LINKREQ_CANCEL = 8, LINKREQ_UNLINK = 16, LINKREQ_FRONT = 32 };
-/* A Yes says which question was on the screen (its confirm_rev), so that it cannot answer another. */
-#define LINKREQ_SEEN(rev) ((unsigned)(rev) << 8)
+/* A Yes says which question was on the screen (its confirm_rev), and a swipe which list (its
+ * bricks_rev), so that neither can act on another. */
+#define LINKREQ_SEEN(rev) ((uint32_t)(uint16_t)(rev) << 8)
 
 /* ---- what the board does for it */
 

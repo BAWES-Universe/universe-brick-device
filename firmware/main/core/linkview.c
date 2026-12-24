@@ -45,7 +45,10 @@ static void celebrate(world_t *w)
 void world_set_link(world_t *w, const linkview_t *v)
 {
     linkui_t *l = &w->link;
-    const uint8_t stage = l->v.stage, front = l->v.front, question = l->v.confirm_rev;
+    const uint8_t stage = l->v.stage, front = l->v.front;
+    const uint16_t question = l->v.confirm_rev, list = l->v.bricks_rev;
+    /* a swipe over a list that has changed since says nothing about the new one */
+    if (v->bricks_rev != list && (l->request & LINKREQ_FRONT)) l->request &= 0xffu & ~(uint32_t)LINKREQ_FRONT;
     const bool swiped = l->request & LINKREQ_FRONT;
     l->v = *v;
     if (swiped && front < v->n) l->v.front = front;     /* the board has not heard yet */
@@ -112,7 +115,7 @@ bool linkview_swipe(world_t *w, int way)
     linkview_t *v = &w->link.v;
     if (!v->linked || v->n < 2) return false;
     v->front = (uint8_t)((v->front + (way > 0 ? 1 : v->n - 1)) % v->n);
-    w->link.request |= LINKREQ_FRONT;
+    w->link.request = (w->link.request & 0xffu) | LINKREQ_FRONT | LINKREQ_SEEN(v->bricks_rev);
     dress(w);
     /* it comes in from the side it was fetched from, and the spring brings it to its place */
     w->b.x = HOME_X + (way > 0 ? 130.0f : -130.0f);
@@ -152,7 +155,7 @@ void linkview_up(world_t *w, bool tap)
         if (l->v.stage == LINKV_CONFIRM) {
             if (!settled || l->pressed_rev != l->v.confirm_rev) return;
             if (on(w, SCREEN_C + 78, BUTTON_Y, 72)) {
-                l->request |= (uint16_t)(LINKREQ_YES | LINKREQ_SEEN(l->v.confirm_rev));
+                l->request = (l->request & 0xffu) | LINKREQ_YES | LINKREQ_SEEN(l->v.confirm_rev);
                 sound_note(880, .1f, WAVE_TRIANGLE, .3f, 0, 0);
             } else if (on(w, SCREEN_C - 78, BUTTON_Y, 72)) {
                 l->request |= LINKREQ_NO;
@@ -194,7 +197,7 @@ void linkview_leave(world_t *w)
     if (l->page != LINKPAGE_LINK || l->resting || l->v.linked || l->v.stage == LINKV_SENDING
         || (l->request & LINKREQ_YES))
         return;
-    l->request = (uint16_t)((l->request & ~LINKREQ_BEGIN) | LINKREQ_CANCEL);
+    l->request = (l->request & ~(uint32_t)LINKREQ_BEGIN) | LINKREQ_CANCEL;
 }
 
 void linkview_step(world_t *w)

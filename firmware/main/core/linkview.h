@@ -16,13 +16,13 @@ enum {
 
 typedef struct {
     linkview_t v;                   /* the board's word */
-    uint16_t request;               /* LINKREQ_ bits, taken by the board */
+    uint32_t request;               /* LINKREQ_ bits, taken by the board */
     uint8_t page;                   /* LINKPAGE_ */
     bool known;                     /* the board has been heard from at least once */
     bool under_way;                 /* this link has been seen to start */
     bool resting;                   /* put to sleep while linking: not left */
     uint16_t linked_rev, lost_rev;
-    uint8_t pressed_rev;            /* the question on the screen when the finger came down */
+    uint16_t pressed_rev;           /* the question on the screen when the finger came down */
     double since;                   /* when the stage or the page last changed, on the animation clock */
     double lost_at;                 /* when "Not linked any more" began */
 } linkui_t;

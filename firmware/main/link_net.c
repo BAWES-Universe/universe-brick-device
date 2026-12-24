@@ -38,8 +38,8 @@ typedef struct {
     uint8_t type;
     uint8_t front;
     uint16_t gen;           /* which connection it is about */
-    uint16_t requests;
     uint16_t len;
+    uint32_t requests;
     char *text;             /* EV_MESSAGE: freed by the task */
 } ev_t;
 
@@ -220,14 +220,36 @@ static bool io_wipe(void *ctx)
     return err == ESP_OK;
 }
 
-static bool load(const char *name, void *out, size_t size)
+typedef enum { LOADED, NOT_THERE, NOT_READ } load_t;
+
+/* Not there (or from another version) is not the same as did not read: that one is left alone. */
+static load_t load(const char *name, void *out, size_t size)
 {
     nvs_handle_t h;
-    if (nvs_open(NAMESPACE, NVS_READONLY, &h) != ESP_OK) return false;
+    esp_err_t err = nvs_open(NAMESPACE, NVS_READONLY, &h);
     size_t got = size;
-    const bool ok = nvs_get_blob(h, name, out, &got) == ESP_OK && got == size;
-    nvs_close(h);
-    return ok;
+    if (err == ESP_OK) {
+        err = nvs_get_blob(h, name, out, &got);
+        nvs_close(h);
+    }
+    if (err == ESP_OK) return got == size ? LOADED : NOT_THERE;
+    if (err == ESP_ERR_NVS_NOT_FOUND || err == ESP_ERR_NVS_INVALID_LENGTH) return NOT_THERE;
+    ESP_LOGW("link", "a saved setting did not read, error %d", (int)err);
+    return NOT_READ;
+}
+
+/* Gives back what link_net_start had taken. */
+static void give_back(link_secrets_t *kept, link_bricks_t *bricks, QueueHandle_t queue)
+{
+    free(kept);
+    free(bricks);
+    free(s_link);
+    free(s_view);
+    free(s_in);
+    s_link = NULL, s_view = NULL, s_in = NULL;
+    if (s_lock) vSemaphoreDelete(s_lock);
+    s_lock = NULL;
+    if (queue) vQueueDelete(queue);
 }
 
 static void io_note(void *ctx, const char *words)
@@ -310,22 +332,22 @@ void link_net_start(void)
     QueueHandle_t queue = xQueueCreate(16, sizeof(ev_t));
     if (!s_link || !s_view || !s_in || !kept || !bricks || !s_lock || !queue) {
         say("not enough memory for linking");
-        free(kept);
-        free(bricks);
-        free(s_link);
-        free(s_view);
-        free(s_in);
-        s_link = NULL, s_view = NULL, s_in = NULL;
-        if (s_lock) vSemaphoreDelete(s_lock);
-        s_lock = NULL;
-        if (queue) vQueueDelete(queue);
+        give_back(kept, bricks, queue);
         return;
     }
     const link_io_t io = { .open = io_open, .close = io_close, .send = io_send, .keep_secrets = io_keep_secrets,
                            .keep_bricks = io_keep_bricks, .keep_front = io_keep_front, .wipe = io_wipe, .note = io_note, .rng = io_rng };
-    const bool has_kept = load("keys", kept, sizeof *kept), has_bricks = load("bricks", bricks, sizeof *bricks);
+    const load_t keys = load("keys", kept, sizeof *kept);
+    if (keys == NOT_READ) {
+        /* a new pairing would wipe what could not be read: no linking until a start that reads it */
+        say("the saved link is left as it is");
+        give_back(kept, bricks, queue);
+        return;
+    }
+    /* the list and the one in front come from the gateway again, so these may be missing */
+    const bool has_kept = keys == LOADED, has_bricks = load("bricks", bricks, sizeof *bricks) == LOADED;
     char front[LINK_ID_ROOM];
-    const bool has_front = load("front", front, sizeof front);
+    const bool has_front = load("front", front, sizeof front) == LOADED;
     link_init(s_link, &io, MODEL, esp_app_get_description()->version, has_kept ? kept : NULL,
               has_bricks ? bricks : NULL, has_front ? front : NULL);
     memset(kept, 0, sizeof *kept);
@@ -347,7 +369,7 @@ void link_net_request(unsigned requests, unsigned front)
     if (!requests || !s_queue) return;
     /* with no task there is no link to change: only asking for one starts it */
     if (!s_running && !((requests & LINKREQ_BEGIN) && start_task())) return;
-    const ev_t e = { .type = EV_REQUEST, .requests = (uint16_t)requests, .front = (uint8_t)front };
+    const ev_t e = { .type = EV_REQUEST, .requests = requests, .front = (uint8_t)front };
     post(&e);
 }
 
