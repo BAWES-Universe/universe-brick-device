@@ -1,0 +1,10 @@
+menu "Brick"
+
+    config BRICK_GATEWAY_URL
+        string "Address of the device gateway (wss://...)"
+        default ""
+        help
+            The one server a linked device talks to. Only wss:// is used. Left empty, the link screen
+            says "Not ready yet".
+
+endmenu

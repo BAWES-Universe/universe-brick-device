@@ -1,0 +1,353 @@
+/*
+ * The board's side of linking: one task that runs core/link.c, keeps what it says to keep in its own
+ * settings area, and carries its messages over one secure WebSocket to the gateway built into this
+ * image. See link_net.h for the rules it keeps.
+ */
+#include "link_net.h"
+
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_app_desc.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "esp_websocket_client.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include "sdkconfig.h"
+
+#define TASK_STACK 8192             /* signing and reading messages */
+#define SOCKET_STACK 7168           /* the secure connection is made on the socket's own task */
+#define TASK_PRIORITY 3             /* below the screen */
+#define TICK_MS 100
+#define SEND_WAIT_MS 5000
+#define NAMESPACE "link"
+#define MODEL "Brick with a round screen"
+
+typedef enum { EV_OPENED, EV_CLOSED, EV_MESSAGE, EV_REQUEST } ev_type_t;
+
+typedef struct {
+    uint8_t type;
+    uint8_t front;
+    uint16_t gen;           /* which connection it is about */
+    uint16_t requests;
+    uint16_t len;
+    char *text;             /* EV_MESSAGE: freed by the task */
+} ev_t;
+
+static QueueHandle_t s_queue;
+static SemaphoreHandle_t s_lock;        /* guards s_view */
+static linkview_t *s_view;              /* what the screens read */
+static link_t *s_link;                  /* only the link task, after start */
+static atomic_bool s_can;
+static bool s_running;                  /* the task is there: the main program's */
+
+static esp_websocket_client_handle_t s_socket;
+static atomic_uint s_gen;               /* goes up with each connection, so that old news is passed over */
+static char *s_in;                      /* a message arriving in pieces: the socket task's */
+static size_t s_in_len;
+static bool s_in_bad;
+
+static void say(const char *words)
+{
+    ESP_LOGI("link", "%s", words);
+}
+
+/* free internal memory round the secure connection: the brief wants it known */
+static void memory(const char *when)
+{
+    ESP_LOGI("link", "%s: internal free %u, lowest %u, largest block %u, task stack to spare %u", when,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
+}
+
+/* ------------------------------------------------------------ the socket */
+
+static void post(const ev_t *e)
+{
+    if (s_queue && xQueueSend(s_queue, e, pdMS_TO_TICKS(1000)) == pdTRUE) return;
+    free(e->text);
+}
+
+static void on_socket(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)base;
+    const uint16_t gen = (uint16_t)(uintptr_t)arg;
+    if (gen != (uint16_t)s_gen) return;
+    ev_t e = { .gen = gen };
+    switch (id) {
+    case WEBSOCKET_EVENT_CONNECTED:
+        s_in_len = 0;
+        e.type = EV_OPENED;
+        post(&e);
+        break;
+    case WEBSOCKET_EVENT_DISCONNECTED:
+    case WEBSOCKET_EVENT_CLOSED:
+    case WEBSOCKET_EVENT_ERROR:
+        e.type = EV_CLOSED;
+        post(&e);
+        break;
+    case WEBSOCKET_EVENT_DATA: {
+        const esp_websocket_event_data_t *d = data;
+        if (d->op_code != 0x1 && d->op_code != 0x0) break;      /* pings and the like are the library's */
+        if (d->op_code == 0x1 && d->payload_offset == 0) {
+            s_in_len = 0;
+            s_in_bad = false;
+        }
+        if (d->data_len < 0 || s_in_len + (size_t)d->data_len > LINK_MSG_MAX) s_in_bad = true;
+        if (!s_in_bad && d->data_len) {
+            memcpy(s_in + s_in_len, d->data_ptr, (size_t)d->data_len);
+            s_in_len += (size_t)d->data_len;
+        }
+        if (s_in_bad || !d->fin || d->payload_offset + d->data_len < d->payload_len || !s_in_len) break;
+        e.text = heap_caps_malloc(s_in_len, MALLOC_CAP_SPIRAM);
+        if (!e.text) break;
+        memcpy(e.text, s_in, s_in_len);
+        e.len = (uint16_t)s_in_len;
+        e.type = EV_MESSAGE;
+        s_in_len = 0;
+        post(&e);
+        break;
+    }
+    default: break;
+    }
+}
+
+static void socket_drop(void)
+{
+    if (!s_socket) return;
+    s_gen++;            /* whatever it still has to say is passed over */
+    esp_websocket_client_destroy(s_socket);
+    s_socket = NULL;
+    memory("closed");
+}
+
+static bool io_open(void *ctx)
+{
+    (void)ctx;
+    socket_drop();
+    memory("connecting");
+    const esp_websocket_client_config_t cfg = {
+        .uri = CONFIG_BRICK_GATEWAY_URL,
+        .crt_bundle_attach = esp_crt_bundle_attach,     /* the host's certificate is always checked */
+        .disable_auto_reconnect = true,                 /* link.c says when to try again */
+        .buffer_size = 1024,                        /* we send less; what arrives is put together here */
+        .task_stack = SOCKET_STACK,
+        .task_prio = TASK_PRIORITY,
+        .network_timeout_ms = 10000,
+        .ping_interval_sec = 30,
+        .pingpong_timeout_sec = 75,
+    };
+    s_gen++;
+    s_socket = esp_websocket_client_init(&cfg);
+    if (s_socket
+        && esp_websocket_register_events(s_socket, WEBSOCKET_EVENT_ANY, on_socket, (void *)(uintptr_t)(uint16_t)s_gen)
+               == ESP_OK
+        && esp_websocket_client_start(s_socket) == ESP_OK)
+        return true;
+    say("could not start a connection");
+    socket_drop();
+    return false;
+}
+
+static void io_close(void *ctx)
+{
+    (void)ctx;
+    socket_drop();
+}
+
+static bool io_send(void *ctx, const char *text, size_t len)
+{
+    (void)ctx;
+    return s_socket && esp_websocket_client_send_text(s_socket, text, (int)len, pdMS_TO_TICKS(SEND_WAIT_MS)) == (int)len;
+}
+
+/* ------------------------------------------------------------ what is remembered */
+
+/* Kept in plain form: encrypting it would burn eFuses, which this board never does. */
+static bool keep(const char *name, const void *data, size_t size)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NAMESPACE, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, name, data, size);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) ESP_LOGW("link", "could not keep the setting, error %d", (int)err);
+    return err == ESP_OK;
+}
+
+static bool io_keep_secrets(void *ctx, const link_secrets_t *s)
+{
+    (void)ctx;
+    return keep("keys", s, sizeof *s);
+}
+
+static bool io_keep_bricks(void *ctx, const link_bricks_t *b)
+{
+    (void)ctx;
+    return keep("bricks", b, sizeof *b);
+}
+
+static bool io_keep_front(void *ctx, const char seat[LINK_ID_ROOM])
+{
+    (void)ctx;
+    return keep("front", seat, LINK_ID_ROOM);
+}
+
+static void io_wipe(void *ctx)
+{
+    (void)ctx;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NAMESPACE, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_erase_all(h);             /* this namespace only */
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) ESP_LOGW("link", "could not wipe, error %d", (int)err);
+}
+
+static bool load(const char *name, void *out, size_t size)
+{
+    nvs_handle_t h;
+    if (nvs_open(NAMESPACE, NVS_READONLY, &h) != ESP_OK) return false;
+    size_t got = size;
+    const bool ok = nvs_get_blob(h, name, out, &got) == ESP_OK && got == size;
+    nvs_close(h);
+    return ok;
+}
+
+static void io_note(void *ctx, const char *words)
+{
+    (void)ctx;
+    say(words);
+}
+
+static int io_rng(void *ctx, unsigned char *out, size_t n)
+{
+    (void)ctx;
+    esp_fill_random(out, n);    /* only reached with the radio on, so these are true random numbers */
+    return 0;
+}
+
+/* ------------------------------------------------------------ the task */
+
+static void publish(void)
+{
+    const linkview_t *v = link_view(s_link);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *s_view = *v;
+    xSemaphoreGive(s_lock);
+}
+
+static bool has_address(void)
+{
+    return !strncmp(CONFIG_BRICK_GATEWAY_URL, "wss://", 6);      /* never an open connection */
+}
+
+static void link_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        ev_t e;
+        if (xQueueReceive(s_queue, &e, pdMS_TO_TICKS(TICK_MS)) == pdTRUE) {
+            const bool current = e.gen == (uint16_t)s_gen;
+            if (e.type == EV_OPENED && current) {
+                memory("connected");
+                link_opened(s_link);
+            } else if (e.type == EV_CLOSED && current) {
+                socket_drop();
+                link_closed(s_link);
+            } else if (e.type == EV_MESSAGE && current) {
+                link_message(s_link, e.text, e.len);
+            } else if (e.type == EV_REQUEST) {
+                link_request(s_link, e.requests, e.front);
+            }
+            free(e.text);
+        }
+        link_tick(s_link, esp_timer_get_time() / 1000, s_can, has_address());
+        publish();
+    }
+}
+
+/* The task, and its stack, only once there is a link or one is being asked for: an unlinked Brick
+   keeps that memory. Once there it stays. */
+static bool start_task(void)
+{
+    if (!s_running && xTaskCreatePinnedToCore(link_task, "link", TASK_STACK, NULL, TASK_PRIORITY, NULL, 0) == pdPASS)
+        s_running = true;
+    if (!s_running) say("the linking task did not start");
+    return s_running;
+}
+
+void link_net_start(void)
+{
+    if (s_queue) return;
+    /* the socket's own tags print the gateway's address and what the certificate says */
+    static const char *const quiet[] = { "websocket_client", "transport_ws", "transport_base", "transport",
+                                         "esp-tls", "esp-tls-mbedtls", "esp-x509-crt-bundle" };
+    for (size_t i = 0; i < sizeof quiet / sizeof *quiet; i++) esp_log_level_set(quiet[i], ESP_LOG_NONE);
+
+    s_link = heap_caps_calloc(1, sizeof *s_link, MALLOC_CAP_SPIRAM);
+    s_view = heap_caps_calloc(1, sizeof *s_view, MALLOC_CAP_SPIRAM);
+    s_in = heap_caps_malloc(LINK_MSG_MAX, MALLOC_CAP_SPIRAM);
+    link_secrets_t *kept = heap_caps_calloc(1, sizeof *kept, MALLOC_CAP_SPIRAM);
+    link_bricks_t *bricks = heap_caps_calloc(1, sizeof *bricks, MALLOC_CAP_SPIRAM);
+    s_lock = xSemaphoreCreateMutex();
+    QueueHandle_t queue = xQueueCreate(16, sizeof(ev_t));
+    if (!s_link || !s_view || !s_in || !kept || !bricks || !s_lock || !queue) {
+        say("not enough memory for linking");
+        free(kept);
+        free(bricks);
+        return;
+    }
+    const link_io_t io = { .open = io_open, .close = io_close, .send = io_send, .keep_secrets = io_keep_secrets,
+                           .keep_bricks = io_keep_bricks, .keep_front = io_keep_front, .wipe = io_wipe, .note = io_note, .rng = io_rng };
+    const bool has_kept = load("keys", kept, sizeof *kept), has_bricks = load("bricks", bricks, sizeof *bricks);
+    char front[LINK_ID_ROOM];
+    const bool has_front = load("front", front, sizeof front);
+    link_init(s_link, &io, MODEL, esp_app_get_description()->version, has_kept ? kept : NULL,
+              has_bricks ? bricks : NULL, has_front ? front : NULL);
+    memset(kept, 0, sizeof *kept);
+    free(kept);
+    free(bricks);
+    publish();
+    s_queue = queue;
+    if (link_view(s_link)->linked || link_view(s_link)->stage != LINKV_NONE) start_task();
+    say(!has_address() ? "no gateway in this build" : link_view(s_link)->linked ? "linked" : "not linked");
+}
+
+void link_net_online(bool can_connect)
+{
+    s_can = can_connect;
+}
+
+void link_net_request(unsigned requests, unsigned front)
+{
+    if (!requests || !s_queue) return;
+    /* with no task there is no link to change: only asking for one starts it */
+    if (!s_running && !((requests & LINKREQ_BEGIN) && start_task())) return;
+    const ev_t e = { .type = EV_REQUEST, .requests = (uint16_t)requests, .front = (uint8_t)front };
+    post(&e);
+}
+
+bool link_net_view(linkview_t *out)
+{
+    if (!s_queue) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = *s_view;
+    xSemaphoreGive(s_lock);
+    return true;
+}

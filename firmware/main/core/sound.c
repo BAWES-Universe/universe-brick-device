@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 
 /* As in the mock: the output is volume x 0.5, a note rises for 10 ms and dies away to 0.0001. */
@@ -15,12 +16,23 @@
 #define EDGED_WAVE_SCALE 0.855f /* the browser plays square and saw this much softer than full scale */
 
 #define FX_VOICES 12
+#define POP_VOICES 3            /* after the others in s_fx */
 #define MUSIC_VOICES 6
 #define QUEUE 32                /* must be a power of two */
+
+/* Loaded songs */
+#define SONG_AT_FULL 0.8f       /* a song at full volume; make_songs.py leaves peaks near full scale */
+#define DUCK 0.45f              /* the song under an effect, about 7 dB down */
+#define DUCK_DOWN_S 0.02f
+#define DUCK_UP_S 0.25f
+#define PRIME_S 0.1f            /* this much waiting before a song starts, so it does not stutter */
+#define LEVEL_WINDOW 1024       /* samples looked at together for the Brick's dancing */
+#define LEVEL_QUIET 200.0f      /* softer than this is silence */
 
 typedef struct {
     float hz, seconds, level, delay, to_hz;
     wave_t wave;
+    bool pop;
 } note_t;
 
 typedef struct {
@@ -48,19 +60,41 @@ static const song_t SONGS[MUSIC_TRACKS] = {
     { { 196, 233, 294, 349, 294, 392, 349, 233 }, 0.32f },
 };
 
+/* ---- set at start-up ---- */
+static int s_songs;                         /* 0: the tunes */
+static const char *(*s_title)(void *ctx, int i);
+static void *s_title_ctx;
+static int16_t *s_ring;
+static uint32_t s_ring_len;
+
+/* ---- the songs' samples on their way: written by the decoding task, read by the audio task ---- */
+static atomic_uint s_ring_w, s_ring_r;      /* r is the audio task's */
+static atomic_uint s_ring_for;              /* the selection the waiting samples belong to */
+static atomic_bool s_ring_ended;
+static atomic_uint s_dry;
+static unsigned s_ring_heard = UINT32_MAX;  /* audio task only, from here on */
+static bool s_primed;
+static float s_song_gain, s_duck = 1, s_square_sum, s_loudest;
+static int s_square_count;
+
 /* ---- written by the drawing task ---- */
 static note_t s_queue[QUEUE];
 static atomic_uint s_head, s_tail;          /* head: drawing task; tail: audio task */
 static _Atomic int s_volume = 600;          /* thousandths */
+static _Atomic int s_whirr_hz, s_whirr_level;       /* level in ten-thousandths */
+static atomic_uint s_whirr_seq;             /* goes up with every call */
 static atomic_bool s_quiet, s_playing;
 static atomic_uint s_song;                  /* bits 0-7 the track, the rest counts changes of track */
 
 /* ---- written by the audio task ---- */
+static atomic_uint s_whirr_heard;
 static atomic_int s_level;                  /* thousandths */
 static atomic_bool s_sounding;
 
-static voice_t s_fx[FX_VOICES], s_music[MUSIC_VOICES];
+static voice_t s_fx[FX_VOICES + POP_VOICES], s_music[MUSIC_VOICES];
 static float s_master, s_fx_gain = 1, s_declick;
+static float s_whirr_amp, s_whirr_phase, s_whirr_pitch;
+static int s_whirr_left;                    /* samples it still has to run */
 static unsigned s_heard_song;
 static int s_step, s_to_beat;
 static float s_beat_level;
@@ -74,7 +108,7 @@ static float clampf(float v, float lo, float hi)
 
 /* ------------------------------------------------------------ the drawing task's side */
 
-void sound_note(float hz, float seconds, wave_t wave, float level, float delay, float to_hz)
+static void queue_note(float hz, float seconds, wave_t wave, float level, float delay, float to_hz, bool pop)
 {
     if (atomic_load(&s_quiet) || atomic_load(&s_volume) == 0) return;
     if (!isfinite(hz) || !isfinite(seconds) || !isfinite(level) || !isfinite(delay) || !isfinite(to_hz)) return;
@@ -85,9 +119,24 @@ void sound_note(float hz, float seconds, wave_t wave, float level, float delay, 
     if (head - tail >= QUEUE) return;       /* full: drop it rather than wait */
     s_queue[head % QUEUE] = (note_t){
         .hz = hz, .seconds = clampf(seconds, 0.02f, 10), .level = clampf(level, 0, 1),
-        .delay = clampf(delay, 0, 10), .to_hz = to_hz, .wave = wave,
+        .delay = clampf(delay, 0, 10), .to_hz = to_hz, .wave = wave, .pop = pop,
     };
     atomic_store_explicit(&s_head, head + 1, memory_order_release);
+}
+
+void sound_note(float hz, float seconds, wave_t wave, float level, float delay, float to_hz)
+{
+    queue_note(hz, seconds, wave, level, delay, to_hz, false);
+}
+
+void sound_pop(float hz, float delay) { queue_note(hz, .05f, WAVE_SQUARE, .14f, delay, 80, true); }
+
+void sound_whirr(float hz, float level)
+{
+    if (atomic_load(&s_quiet) || atomic_load(&s_volume) == 0 || !isfinite(hz) || !isfinite(level)) return;
+    atomic_store(&s_whirr_hz, (int)clampf(hz, 30, 2000));
+    atomic_store(&s_whirr_level, (int)(clampf(level, 0, .2f) * 10000));
+    atomic_fetch_add(&s_whirr_seq, 1);
 }
 
 void sound_set_volume(float v)
@@ -100,16 +149,92 @@ float sound_volume(void) { return (float)atomic_load(&s_volume) / 1000; }
 
 void sound_set_quiet(bool quiet) { atomic_store(&s_quiet, quiet); }
 
+int music_count(void) { return s_songs ? s_songs : MUSIC_TRACKS; }
+
+const char *music_title(int i)
+{
+    return s_songs && i >= 0 && i < s_songs ? s_title(s_title_ctx, i) : NULL;
+}
+
+const char *music_about(int i)
+{
+    static char line[32];
+    if (!s_songs || i < 0 || i >= s_songs) return NULL;
+    snprintf(line, sizeof line, "%d of %d", i + 1, s_songs);
+    return line;
+}
+
+void sound_set_songs(int count, const char *(*title)(void *ctx, int i), void *ctx, int16_t *ring, uint32_t ring_len)
+{
+    if (count <= 0 || !title || !ring || ring_len < 2 || (ring_len & (ring_len - 1))) return;
+    s_songs = count > 255 ? 255 : count;
+    s_title = title;
+    s_title_ctx = ctx;
+    s_ring = ring;
+    s_ring_len = ring_len;
+    atomic_store(&s_ring_for, UINT32_MAX);
+}
+
 void music_select(int track)
 {
-    if (track < 0 || track >= MUSIC_TRACKS) return;
-    const unsigned song = atomic_load(&s_song);
-    if ((int)(song & 0xff) != track) atomic_store(&s_song, ((song | 0xff) + 1) | (unsigned)track);
+    if (track < 0 || track >= music_count()) return;
+    unsigned song = atomic_load(&s_song);
+    while ((int)(song & 0xff) != track)
+        if (atomic_compare_exchange_weak(&s_song, &song, ((song | 0xff) + 1) | (unsigned)track)) break;
 }
+
+/* ------------------------------------------------------------ the decoding task's side */
+
+uint32_t sound_song(void) { return atomic_load(&s_song); }
+
+int sound_stream_room(uint32_t song)
+{
+    if (!s_songs) return -1;
+    const unsigned w = atomic_load(&s_ring_w), r = atomic_load_explicit(&s_ring_r, memory_order_acquire);
+    if (atomic_load(&s_ring_for) != song) {
+        /* wait until the audio task has let go of the other song's samples */
+        if (r != w || atomic_load(&s_song) != song) return -1;
+        atomic_store(&s_ring_ended, false);
+        atomic_store_explicit(&s_ring_for, song, memory_order_release);
+    }
+    return (int)(s_ring_len - (w - r));
+}
+
+void sound_stream_write(uint32_t song, const int16_t *s, int n)
+{
+    if (!s_songs || atomic_load(&s_ring_for) != song || n <= 0) return;
+    unsigned w = atomic_load_explicit(&s_ring_w, memory_order_relaxed);
+    const unsigned room = s_ring_len - (w - atomic_load_explicit(&s_ring_r, memory_order_acquire));
+    if ((unsigned)n > room) n = (int)room;
+    for (int i = 0; i < n; i++) s_ring[w++ & (s_ring_len - 1)] = s[i];
+    atomic_store_explicit(&s_ring_w, w, memory_order_release);
+}
+
+void sound_stream_end(uint32_t song)
+{
+    if (atomic_load(&s_ring_for) == song) atomic_store_explicit(&s_ring_ended, true, memory_order_release);
+}
+
+bool sound_stream_done(uint32_t song)
+{
+    return atomic_load(&s_ring_for) == song && atomic_load(&s_ring_ended)
+           && atomic_load(&s_ring_r) == atomic_load(&s_ring_w);
+}
+
+void sound_stream_skip(uint32_t song, int step)
+{
+    const int count = music_count();
+    const int next = (((int)(song & 0xff) + (step < 0 ? -1 : 1)) % count + count) % count;
+    unsigned expected = song;
+    /* the change count moves even with one song, so that it starts over */
+    atomic_compare_exchange_strong(&s_song, &expected, ((song | 0xff) + 1) | (unsigned)next);
+}
+
+unsigned sound_stream_dry(void) { return atomic_load(&s_dry); }
 
 void music_play(int track)
 {
-    if (track < 0 || track >= MUSIC_TRACKS) return;
+    if (track < 0 || track >= music_count()) return;
     music_select(track);
     atomic_store(&s_playing, true);
 }
@@ -122,7 +247,11 @@ float music_level(void) { return (float)atomic_load(&s_level) / 1000; }
 bool sound_busy(void)
 {
     return atomic_load(&s_playing) || atomic_load(&s_sounding) || atomic_load(&s_level) > 0
-           || atomic_load(&s_head) != atomic_load(&s_tail);
+           || atomic_load(&s_whirr_seq) != atomic_load(&s_whirr_heard)
+           || atomic_load(&s_head) != atomic_load(&s_tail)
+           /* another song was chosen while paused: its predecessor's samples have to be dropped */
+           || (s_songs && atomic_load(&s_ring_for) != atomic_load(&s_song)
+               && atomic_load(&s_ring_r) != atomic_load(&s_ring_w));
 }
 
 void sound_reset(void)
@@ -136,6 +265,10 @@ void sound_reset(void)
     atomic_store(&s_level, 0);
     atomic_store(&s_sounding, false);
     memset(s_fx, 0, sizeof s_fx);
+    atomic_store(&s_whirr_seq, 0);
+    atomic_store(&s_whirr_heard, 0);
+    s_whirr_amp = s_whirr_phase = s_whirr_pitch = 0;
+    s_whirr_left = 0;
     memset(s_music, 0, sizeof s_music);
     s_master = 0;
     s_fx_gain = 1;
@@ -144,6 +277,21 @@ void sound_reset(void)
     s_step = 0;
     s_to_beat = 0;
     s_beat_level = 0;
+    s_songs = 0;
+    s_title = NULL;
+    s_ring = NULL;
+    s_ring_len = 0;
+    atomic_store(&s_ring_w, 0);
+    atomic_store(&s_ring_r, 0);
+    atomic_store(&s_ring_for, UINT32_MAX);
+    atomic_store(&s_ring_ended, false);
+    atomic_store(&s_dry, 0);
+    s_ring_heard = UINT32_MAX;
+    s_primed = false;
+    s_song_gain = 0;
+    s_duck = 1;
+    s_square_sum = s_loudest = 0;
+    s_square_count = 0;
 }
 
 /* ------------------------------------------------------------ the audio task's side */
@@ -281,8 +429,22 @@ void sound_render(int16_t *out, int frames, int rate)
 
     unsigned tail = atomic_load_explicit(&s_tail, memory_order_relaxed);
     const unsigned head = atomic_load_explicit(&s_head, memory_order_acquire);
-    for (; tail != head; tail++) voice_start(s_fx, FX_VOICES, &s_queue[tail % QUEUE], rate);
+    for (; tail != head; tail++) {
+        const note_t *n = &s_queue[tail % QUEUE];
+        if (n->pop) voice_start(s_fx + FX_VOICES, POP_VOICES, n, rate);
+        else voice_start(s_fx, FX_VOICES, n, rate);
+    }
 
+    const unsigned whirr = atomic_load(&s_whirr_seq);
+    if (whirr != atomic_load_explicit(&s_whirr_heard, memory_order_relaxed)) {
+        atomic_store(&s_whirr_heard, whirr);
+        s_whirr_left = rate / 4;
+    }
+    const float whirr_hz = (float)atomic_load(&s_whirr_hz), whirr_full = (float)atomic_load(&s_whirr_level) / 10000;
+    const float whirr_step = .05f / (.15f * (float)rate);
+
+    /* read the ring's owner before the selection, so a newer song is never taken for an old one */
+    const unsigned ring_for = atomic_load_explicit(&s_ring_for, memory_order_acquire);
     const unsigned song = atomic_load(&s_song);
     if (song != s_heard_song) {
         s_heard_song = song;
@@ -291,16 +453,33 @@ void sound_render(int16_t *out, int frames, int rate)
     }
     const song_t *k = &SONGS[(song & 0xff) % MUSIC_TRACKS];
     const bool playing = atomic_load(&s_playing);
-    if (!playing) s_to_beat = 0;            /* so it goes on at once when started again */
+    const bool tunes = playing && !s_songs;
+
+    const bool ended = atomic_load_explicit(&s_ring_ended, memory_order_acquire);
+    const unsigned ring_w = atomic_load_explicit(&s_ring_w, memory_order_acquire);
+    unsigned ring_r = atomic_load_explicit(&s_ring_r, memory_order_relaxed);
+    const bool current = s_songs && ring_for == song;
+    if (current) {
+        if (ring_for != s_ring_heard) {
+            s_ring_heard = ring_for;
+            s_primed = false;
+            s_loudest = s_square_sum = 0;
+            s_square_count = 0;
+        }
+        if (ended || ring_w - ring_r >= (unsigned)(PRIME_S * (float)rate)) s_primed = true;
+    }
+    if (!tunes) s_to_beat = 0;            /* so it goes on at once when started again */
 
     const float master = sound_volume() * MASTER_AT_FULL;
     const float fx_gain = atomic_load(&s_quiet) ? 0 : 1;
     const float ramp = 1 / (GAIN_RAMP_S * (float)rate);
     const float level_fall = expf(-LEVEL_DECAY / (float)rate);
     const float declick_fall = expf(-1 / (0.004f * (float)rate));
+    const float song_full = sound_volume() * SONG_AT_FULL;
+    const float duck_down = (1 - DUCK) / (DUCK_DOWN_S * (float)rate), duck_up = (1 - DUCK) / (DUCK_UP_S * (float)rate);
 
     for (int i = 0; i < frames; i++) {
-        if (playing && s_to_beat-- <= 0) {
+        if (tunes && s_to_beat-- <= 0) {
             beat(k, s_step, rate);
             s_step = (s_step + 1) % 8;
             s_to_beat = (int)lroundf(k->beat * (float)rate) - 1;
@@ -310,20 +489,64 @@ void sound_render(int16_t *out, int frames, int rate)
         s_fx_gain = glide(s_fx_gain, fx_gain, ramp);
 
         float fx = 0, music = 0;
-        for (int v = 0; v < FX_VOICES; v++)
-            if (s_fx[v].on) fx += voice_next(&s_fx[v]);
+        bool effect = false;
+        for (int v = 0; v < FX_VOICES + POP_VOICES; v++)
+            if (s_fx[v].on) {
+                effect |= s_fx[v].wait == 0;
+                fx += voice_next(&s_fx[v]);
+            }
         for (int v = 0; v < MUSIC_VOICES; v++)
             if (s_music[v].on) music += voice_next(&s_music[v]);
 
-        const float x = soft_limit((music + fx * s_fx_gain + s_declick) * s_master);
+        if (s_whirr_left > 0) s_whirr_left--;
+        s_whirr_amp = glide(s_whirr_amp, s_whirr_left > 0 ? whirr_full : 0, whirr_step);
+        if (s_whirr_amp > 0) {
+            s_whirr_pitch += (whirr_hz - s_whirr_pitch) * .0008f;
+            s_whirr_phase += s_whirr_pitch / (float)rate;
+            s_whirr_phase -= (float)(int)s_whirr_phase;
+            fx += (4 * fabsf(s_whirr_phase - .5f) - 1) * s_whirr_amp;
+        }
+
+        float from_song = 0;
+        if (s_songs) {
+            /* A paused or replaced song fades out; only then does it stop being read. */
+            const bool want = playing && current && s_primed;
+            s_song_gain = glide(s_song_gain, want ? song_full : 0, ramp);
+            s_duck = glide(s_duck, effect && fx_gain > 0 ? DUCK : 1, effect ? duck_down : duck_up);
+            if (s_song_gain > 0 || want) {
+                if (ring_r != ring_w) {
+                    const float v = s_ring[ring_r++ & (s_ring_len - 1)];
+                    from_song = v / 32768 * s_song_gain * s_duck;
+                    s_square_sum += v * v;
+                    if (++s_square_count == LEVEL_WINDOW) {
+                        /* how loud this moment is against the loudest of the last seconds */
+                        const float rms = sqrtf(s_square_sum / LEVEL_WINDOW);
+                        s_loudest = rms > s_loudest * 0.995f ? rms : s_loudest * 0.995f;
+                        const float part = rms > LEVEL_QUIET ? rms / s_loudest : 0;
+                        if (part * part * part > s_beat_level) s_beat_level = part * part * part;
+                        s_square_sum = 0;
+                        s_square_count = 0;
+                    }
+                } else if (want && !ended) {
+                    atomic_fetch_add(&s_dry, 1);
+                    s_primed = false;       /* gather a little again before going on */
+                }
+            }
+        }
+
+        const float x = soft_limit((music + fx * s_fx_gain + s_declick) * s_master + from_song);
         out[i] = (int16_t)lrintf(x * 32767);
         s_declick *= declick_fall;
         if (fabsf(s_declick) < 1e-5f) s_declick = 0;
         s_beat_level *= level_fall;
     }
 
-    bool sounding = s_declick != 0;
-    for (int v = 0; v < FX_VOICES; v++) sounding |= s_fx[v].on;
+    /* what belongs to a song no longer chosen is dropped once it has faded */
+    if (s_songs && !current && s_song_gain == 0) ring_r = ring_w;
+    atomic_store_explicit(&s_ring_r, ring_r, memory_order_release);
+
+    bool sounding = s_declick != 0 || (s_song_gain > 0 && ring_r != ring_w) || s_whirr_amp > 0 || s_whirr_left > 0;
+    for (int v = 0; v < FX_VOICES + POP_VOICES; v++) sounding |= s_fx[v].on;
     for (int v = 0; v < MUSIC_VOICES; v++) sounding |= s_music[v].on;
     atomic_store(&s_sounding, sounding);
     atomic_store(&s_level, s_beat_level < 0.001f ? 0 : (int)lroundf(s_beat_level * 1000));

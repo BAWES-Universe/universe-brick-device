@@ -8,61 +8,154 @@
 #include "world_int.h"
 
 #define TAU_F 6.2831853f
-#define PET_LOW .05f
-#define PET_AWAY_RATE (.95f / (4 * 3600.0f))    /* left alone, a full bar lasts four hours */
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 static bool hit(float px, float py, float x, float y, float w, float h) { return fabsf(px - x) < w / 2 && fabsf(py - y) < h / 2; }
 
 /* ---------------------------------------------------------------- balance */
 
+#define BAL_EDGE_DEG   45.0f    /* ...means this far from level */
+#define BAL_MIDDLE     46.0f
+#define BAL_SPRING     75.0f    /* there in a twentieth of a second... */
+#define BAL_DAMP       0.85f    /* ...with almost no overshoot */
+#define DEG_PER_RAD    57.29578f
+
+/*
+ * How far from the middle an angle puts the ball: far for a small tilt, then ever less, the
+ * original level's scale. Its five marks, joined by curves with no kinks that only ever rise.
+ */
+float bal_reach(float deg)
+{
+    static const float at[6] = { 0, 2, 5, 10, 20, BAL_EDGE_DEG };
+    static const float share[6] = { 0, .19f, .39f, .61f, .79f, 1 };
+    static const float slope[6] = { .110f, .0784f, .0530f, .0255f, .0115f, .0075f };
+    if (!(deg > 0)) return 0;
+    if (deg >= BAL_EDGE_DEG) return BAL_EDGE;
+    int i = 0;
+    while (deg > at[i + 1]) i++;
+    const float span = at[i + 1] - at[i], t = (deg - at[i]) / span, t2 = t * t, t3 = t2 * t;
+    return BAL_EDGE * ((2 * t3 - 3 * t2 + 1) * share[i] + (t3 - 2 * t2 + t) * span * slope[i]
+                       + (-2 * t3 + 3 * t2) * share[i + 1] + (t3 - t2) * span * slope[i + 1]);
+}
+
 static void balance_enter(balance_t *b)
 {
     const float best = b->best;
-    *b = (balance_t){ .x = 90, .y = -60, .best = best, .won_ago = 99 };
+    *b = (balance_t){ .best = best, .press = -1, .ring_age = 9 };
 }
 
-/* The ball runs on how far the device really is from level, not on how it has been held. */
+static bool unit3(float v[3])
+{
+    const float n = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (!(n > .2f)) return false;       /* falling, or no sensor */
+    for (int i = 0; i < 3; i++) v[i] /= n;
+    return true;
+}
+
+/*
+ * How g leans from the level l (both unit length): out x and y are the way it leans, z the cosine of
+ * how far. The level is turned, the short way, onto "flat"; either face may be up.
+ */
+static void from_level(const float g[3], const float l[3], float out[3])
+{
+    const float s = l[2] < 0 ? -1.0f : 1.0f;
+    const float k0 = l[1], k1 = -l[0], c = s * l[2], z = s * g[2];
+    const float along = (k0 * g[0] + k1 * g[1]) / (1 + c);
+    out[0] = c * g[0] + k1 * z + k0 * along;
+    out[1] = c * g[1] - k0 * z + k1 * along;
+    out[2] = c * z + k0 * g[1] - k1 * g[0];
+}
+
+static void set_level_say(balance_t *b, level_say_t say)
+{
+    b->say = say;
+    b->say_left = 1.5f;
+    b->ring_age = 0;
+    b->hold = b->hand = 0;
+    b->won = false;
+    if (say == LEVEL_SET) sound_note(660, .14f, WAVE_SINE, .3f, 0, 880);
+    else sound_note(520, .14f, WAVE_SINE, .3f, 0, 390);
+}
+
+/* The ball shows the angle from the set level: it goes there and stays; it does not roll away. */
 static void balance_step(world_t *w, float dt)
 {
-    balance_t *b = &w->app.bal;
-    b->vx += w->level_x * 1500 * dt;
-    b->vy += w->level_y * 1500 * dt;
-    const float f = expf(-1.1f * dt);
-    b->vx *= f;
-    b->vy *= f;
-    b->x += b->vx * dt;
-    b->y += b->vy * dt;
-    const float d = hypotf(b->x, b->y), edge = 196;
-    if (d > edge) {
-        const float nx = b->x / d, ny = b->y / d, v = b->vx * nx + b->vy * ny;
-        b->x = nx * edge;
-        b->y = ny * edge;
-        if (v > 0) {
-            b->vx -= 1.6f * v * nx;
-            b->vy -= 1.6f * v * ny;
-            if (v > 90) sound_note(130 + v / 5, .06f, WAVE_TRIANGLE, .3f, 0, 0);
+    apps_t *a = &w->app;
+    balance_t *b = &a->bal;
+    float g[3] = { w->gravity[0], w->gravity[1], w->gravity[2] };
+    if (!unit3(g)) g[0] = g[1] = 0, g[2] = 1;
+
+    /* the reading comes already steadied (motion.c): anything more here would only be lag */
+    memcpy(b->g, g, sizeof b->g);
+    const float *now = g;
+    /* tap: this is level, from the next third of a second of readings */
+    if (b->take > 0) {
+        for (int i = 0; i < 3; i++) b->sum[i] += g[i] * dt;
+        b->take -= dt;
+        if (b->take <= 0 && unit3(b->sum)) {
+            memcpy(a->level, b->sum, sizeof a->level);
+            a->level_set = a->level_used = true;
+            set_level_say(b, LEVEL_SET);
         }
     }
-    b->won_ago += dt;
-    if (d < 46) {
+    /* touch and hold: back to true level */
+    if (b->press >= 0) {
+        if (!w->p.on || w->p.moved >= 16) {
+            b->press = -1;
+        } else if ((b->press += dt) >= 1) {
+            b->press = -1;
+            b->take = 0;
+            a->level_set = false;
+            set_level_say(b, LEVEL_RESET);
+        }
+    }
+
+    const float flat[3] = { 0, 0, now[2] < 0 ? -1.0f : 1.0f };
+    float lean[3];
+    from_level(now, a->level_set ? a->level : flat, lean);
+    b->deg = acosf(clampf(lean[2], -1, 1)) * DEG_PER_RAD;
+    /* the number: a tenth of a degree, at most 15 times a second, and not flickering between two */
+    b->shown_wait -= dt;
+    if (b->shown_wait <= 0 && fabsf(b->deg * 10 - (float)b->shown_tenths) > .7f) {
+        b->shown_tenths = (int)(b->deg * 10 + .5f);
+        b->shown_wait = 1.0f / 15;
+    }
+
+    const float side = hypotf(lean[0], lean[1]);
+    const float reach = bal_reach(b->deg);
+    const float px = side > 1e-5f ? lean[0] / side * reach : 0, py = side > 1e-5f ? lean[1] / side * reach : 0;
+    /* a little slack, so that what is left of the wobble does not move it at all */
+    const float away = hypotf(px - b->tx, py - b->ty);
+    if (away > 1.0f) {
+        b->tx = px - (px - b->tx) * 1.0f / away;
+        b->ty = py - (py - b->ty) * 1.0f / away;
+    }
+    const int steps = (int)ceilf(dt / .002f);
+    for (int i = 0; i < steps; i++) {
+        const float h = dt / (float)steps;
+        b->vx += (BAL_SPRING * BAL_SPRING * (b->tx - b->x) - 2 * BAL_DAMP * BAL_SPRING * b->vx) * h;
+        b->vy += (BAL_SPRING * BAL_SPRING * (b->ty - b->y) - 2 * BAL_DAMP * BAL_SPRING * b->vy) * h;
+        b->x += b->vx * h;
+        b->y += b->vy * h;
+    }
+
+    b->say_left = fmaxf(0, b->say_left - dt);
+    b->ring_age += dt;
+    if (hypotf(b->x, b->y) < BAL_MIDDLE) {
         b->hold += dt;
-        if (b->hold > b->best) b->best = b->hold;
-        if (b->hold > 3 && b->won_ago > 6) {
-            b->won_ago = 0;
+        if (w->in_hand) b->hand += dt;          /* left lying on a table is no feat */
+        if (b->hand > b->best) b->best = b->hand;
+        if (b->hold > 3 && !b->won) {
+            b->won = true;
             world_burst(w, SCREEN_C, SCREEN_C, 34, 300, BIT_RAINBOW);
             sound_note(523, .2f, WAVE_TRIANGLE, .3f, 0, 0);
             sound_note(659, .2f, WAVE_TRIANGLE, .3f, .09f, 0);
             sound_note(784, .2f, WAVE_TRIANGLE, .3f, .18f, 0);
         }
     } else {
-        b->hold = 0;
+        b->hold = b->hand = 0;
+        b->won = false;
     }
-    b->deg = hypotf(w->level_x, w->level_y) * 25;
-    if (b->ntrail == BAL_TRAIL) memmove(b->trail, b->trail + 1, sizeof b->trail[0] * (BAL_TRAIL - 1));
-    else b->ntrail++;
-    b->trail[b->ntrail - 1].x = b->x;
-    b->trail[b->ntrail - 1].y = b->y;
 }
 
 /* ---------------------------------------------------------------- calculator */
@@ -320,52 +413,123 @@ static void draw_up(world_t *w, bool tap)
     }
 }
 
-/* ---------------------------------------------------------------- pet */
+/* ---------------------------------------------------------------- spinner */
 
-static void pet_up(world_t *w, float x, float y)
+#define SPIN_MAX       157.08f      /* 1,500 turns a minute */
+#define SPIN_DRY         0.2f       /* friction: what stops it at the end, gently... */
+#define SPIN_DRAG        0.04f      /* ...and what slows a fast one. A strong flick runs most of a minute. */
+#define SPIN_BRAKE       2.5f       /* under a finger that does not move */
+#define SPIN_THIRD     (TAU_F / 3)
+#define SPIN_TICKS_MAX   12         /* a second; faster than that it whirrs */
+
+static float wrap_turn(float a)
 {
-    pet_t *p = &w->app.pet;
-    for (int i = 0; i < 3; i++)
-        if (hit(x, y, SCREEN_C - 106 + i * 106.0f, i == 1 ? 404.0f : 380.0f, 104, 56)) {
-            p->need[i] = fminf(1, p->need[i] + .3f);
-            p->food = true;
-            p->fy = 60;
-            p->fv = 0;
-            p->food_kind = i;
-            p->say = i + 1;
-            sound_note(500, .06f, WAVE_TRIANGLE, .3f, 0, 0);
-            return;
-        }
-    p->qv += 5;
-    p->say = 4;
-    sound_note(520, .08f, WAVE_TRIANGLE, .3f, 0, 700);
+    while (a > TAU_F / 2) a -= TAU_F;
+    while (a < -TAU_F / 2) a += TAU_F;
+    return a;
 }
 
-static void pet_step(world_t *w, float dt)
+static void spin_note(spinner_t *s, double t)
 {
-    pet_t *p = &w->app.pet;
-    for (int i = 0; i < 3; i++) p->need[i] = fmaxf(PET_LOW, p->need[i] - dt * .004f);
-    p->qv += (-p->q * 300 - p->qv * 9) * dt;
-    p->q = clampf(p->q + p->qv * dt, -.3f, .3f);
-    if (!p->food) return;
-    p->fy += p->fv * dt;
-    p->fv += 900 * dt;
-    const float h = 11 * 13 * (1 - p->q), hop = fmaxf(0, sinf((float)fmod(w->now, 3600) * 2.4f)) * 8;
-    const float top = 316 - h - hop;
-    if (p->fy > top + 40) {
-        p->food = false;
-        p->qv += 7;
-        world_burst(w, SCREEN_C, top + 50, 10, 160, BIT_RAINBOW);
-        sound_note(660, .1f, WAVE_TRIANGLE, .3f, 0, 0);
-        sound_note(880, .12f, WAVE_TRIANGLE, .3f, .09f, 0);
+    if (s->npast == SPIN_SAMPLES) memmove(s->past, s->past + 1, sizeof s->past[0] * --s->npast);
+    s->past[s->npast].turned = s->turned;
+    s->past[s->npast++].t = t;
+}
+
+/* A weight passing the top is heard; so is the finger turning it slowly. */
+static void spin_turn(spinner_t *s, float by)
+{
+    s->a += by;
+    while (s->a >= TAU_F) s->a -= TAU_F;
+    while (s->a < 0) s->a += TAU_F;
+    const int third = (int)(s->a / SPIN_THIRD) % 3;
+    if (third != s->third && fabsf(s->v) <= SPIN_TICKS_MAX * SPIN_THIRD)
+        sound_note(1500, .018f, WAVE_SINE, .09f, 0, 900);
+    s->third = third;
+}
+
+static void spin_down(world_t *w, float x, float y)
+{
+    spinner_t *s = &w->app.spin;
+    s->touch = true;
+    s->grab = false;
+    s->finger = atan2f(y - SCREEN_C, x - SCREEN_C);
+    s->before = s->v;
+    s->turned = 0;
+    s->npast = 0;
+    spin_note(s, w->p.t_down);
+}
+
+static void spin_move(world_t *w, float x, float y)
+{
+    spinner_t *s = &w->app.spin;
+    if (!s->touch) return;
+    if (!s->grab) {
+        if (w->p.moved < 8) return;     /* a resting finger wobbles; it is braking, not turning */
+        s->grab = true;
+        s->v = 0;
     }
+    /* exactly with the finger, the short way round */
+    const float now = atan2f(y - SCREEN_C, x - SCREEN_C), by = wrap_turn(now - s->finger);
+    s->finger = now;
+    s->turned += by;
+    spin_turn(s, by);
+    spin_note(s, w->p.t_move);
 }
+
+static void spin_up(world_t *w, double t)
+{
+    spinner_t *s = &w->app.spin;
+    if (!s->touch) return;
+    s->touch = false;
+    if (!s->grab) return;
+    s->grab = false;
+    /* how fast the finger was going in its last tenth of a second */
+    float fling = 0;
+    const int last = s->npast - 1;
+    if (last > 0 && t - s->past[last].t < .09) {
+        int from = last - 1;
+        while (from > 0 && s->past[last].t - s->past[from - 1].t <= .1) from--;
+        const double span = s->past[last].t - s->past[from].t;
+        if (span > .004) fling = (float)((s->past[last].turned - s->past[from].turned) / span);
+    }
+    /* quick flicks the same way add up */
+    const bool add = fling * s->before > 0 && t - w->p.t_down < .35;
+    s->v = clampf(add ? s->before + fling : fling, -SPIN_MAX, SPIN_MAX);
+}
+
+static void spin_step(world_t *w, float dt)
+{
+    spinner_t *s = &w->app.spin;
+    if (s->touch && !s->grab) s->v *= expf(-SPIN_BRAKE * dt);
+    if (!s->grab && s->v != 0) {
+        const float slow = (SPIN_DRY + SPIN_DRAG * fabsf(s->v)) * dt;
+        if (fabsf(s->v) <= slow || fabsf(s->v) < .02f) s->v = 0;
+        else s->v -= s->v > 0 ? slow : -slow;
+        spin_turn(s, s->v * dt);
+    }
+    const float speed = fabsf(s->v);
+    /* a long spin ending makes the Brick on the hub dizzy for a moment */
+    s->dizzy = fmaxf(0, s->dizzy - dt);
+    if (speed > 8) s->spun_for += dt;
+    if (s->v == 0 && !s->grab && s->spun_for > 0) {
+        if (s->spun_for > 6) s->dizzy = 1;
+        s->spun_for = 0;
+    }
+    if (speed > SPIN_TICKS_MAX * SPIN_THIRD) sound_whirr(70 + speed * 2, .035f);
+    /* the streaks go round with it, but never so fast as to seem to go backwards */
+    s->streak = fmodf(s->streak + clampf(s->v, -9, 9) * dt + TAU_F, TAU_F);
+}
+
+float spin_rpm(const spinner_t *s) { return fabsf(s->v) * 60 / TAU_F; }
 
 /* ---------------------------------------------------------------- bubble wrap */
 
 static void bubbles_fill(bubbles_t *bb)
 {
     bb->n = 0;
+    bb->redo = 0;
+    bb->coming = false;
     for (int r = -3; r <= 3; r++)
         for (int c = -3; c <= 3; c++) {
             const int x = SCREEN_C + c * 64 + (r % 2 ? 32 : 0), y = SCREEN_C + r * 56;
@@ -374,29 +538,55 @@ static void bubbles_fill(bubbles_t *bb)
                 bb->b[bb->n].y = (int16_t)y;
                 bb->b[bb->n].gone = false;
                 bb->b[bb->n].popped = 0;
+                bb->b[bb->n].back = 0;
                 bb->n++;
             }
         }
 }
 
+/* bits that are soon gone, so they do not keep the bubbles under them being redrawn */
+static void short_burst(world_t *w, float x, float y, int n, float speed, int color)
+{
+    const int from = w->nbits;
+    world_burst(w, x, y, n, speed, color);
+    for (int i = from; i < w->nbits; i++) w->bits[i].life = .3f;
+}
+
+/* Pops everything the finger passed over on its way here, however fast it went. */
 static void bubbles_pop(world_t *w, float x, float y)
 {
     bubbles_t *bb = &w->app.bubbles;
-    for (int i = 0; i < bb->n; i++)
-        if (!bb->b[i].gone && hypotf(x - bb->b[i].x, y - bb->b[i].y) < 30) {
-            bb->b[i].gone = true;
-            bb->b[i].popped = 0;
-            sound_note(180 + world_rnd(w) * 160, .05f, WAVE_SQUARE, .14f, 0, 80);
-            world_burst(w, bb->b[i].x, bb->b[i].y, 4, 130, BIT_WATER);
-        }
+    const float dx = x - bb->lx, dy = y - bb->ly, len2 = dx * dx + dy * dy;
+    int popped = 0;
+    for (int i = 0; i < bb->n; i++) {
+        if (bb->b[i].gone) continue;
+        const float t = len2 > 0 ? clampf(((bb->b[i].x - bb->lx) * dx + (bb->b[i].y - bb->ly) * dy) / len2, 0, 1) : 0;
+        if (hypotf(bb->lx + t * dx - bb->b[i].x, bb->ly + t * dy - bb->b[i].y) >= 30) continue;
+        bb->b[i].gone = true;
+        bb->b[i].popped = 0;
+        bb->redo |= (uint64_t)1 << i;
+        /* one behind the other, so that a swipe is heard as a run of pops */
+        sound_pop(180 + world_rnd(w) * 160, popped++ * .035f);
+        short_burst(w, bb->b[i].x, bb->b[i].y, 3, 130, BIT_WATER);
+    }
+    bb->lx = x;
+    bb->ly = y;
 }
 
 static void bubbles_step(world_t *w, float dt)
 {
     bubbles_t *bb = &w->app.bubbles;
-    bool all = true;
+    bool all = true, waiting = false;
     float newest = 1e9f;
     for (int i = 0; i < bb->n; i++) {
+        if (bb->coming && bb->b[i].back > 0) {
+            if ((bb->b[i].back -= dt) <= 0) {
+                bb->b[i].gone = false;
+                bb->redo |= (uint64_t)1 << i;
+            } else {
+                waiting = true;
+            }
+        }
         if (!bb->b[i].gone) {
             all = false;
             continue;
@@ -404,9 +594,23 @@ static void bubbles_step(world_t *w, float dt)
         if (bb->b[i].popped < 100) bb->b[i].popped += dt;
         newest = fminf(newest, bb->b[i].popped);
     }
+    if (bb->coming) {
+        bb->coming = waiting;
+        return;
+    }
     if (all && bb->n && newest > .7f) {
-        bubbles_fill(bb);
-        world_burst(w, SCREEN_C, SCREEN_C, 30, 300, BIT_RAINBOW);
+        /* a new sheet, in a quick wave from the middle: a bubble or two each frame */
+        for (int i = 0; i < bb->n; i++) {
+            const float d = hypotf((float)(bb->b[i].x - SCREEN_C), (float)(bb->b[i].y - SCREEN_C));
+            int rank = 0;
+            for (int j = 0; j < bb->n; j++) {
+                const float e = hypotf((float)(bb->b[j].x - SCREEN_C), (float)(bb->b[j].y - SCREEN_C));
+                rank += e < d || (e == d && j < i);
+            }
+            bb->b[i].back = .02f + .33f * (float)rank / (float)bb->n;
+        }
+        bb->coming = true;
+        short_burst(w, SCREEN_C, SCREEN_C, 12, 300, BIT_RAINBOW);
     }
 }
 
@@ -434,14 +638,22 @@ static void controls_up(world_t *w, bool tap)
         if (w->p.y < w->p.sy - 50) world_go(w, VIEW_HOME, SCREEN_C, 440);
         return;
     }
-    if (fabsf(w->p.y - 244) < 36 && fabsf(w->p.x - SCREEN_C) < 100) {
+    if (netview_controls_up(w, tap)) return;
+    if (fabsf(w->p.x - SCREEN_C) >= 100) return;
+    bool lit;
+    if (fabsf(w->p.y - CONTROLS_QUIET_Y) < 30) {
         c->quiet = !c->quiet;
         sound_set_quiet(c->quiet);
         sound_note(600, .08f, WAVE_TRIANGLE, .3f, 0, 0);
+    } else if (fabsf(w->p.y - CONTROLS_SCENE_Y) < 30) {
+        w->scene = (scene_t)((w->scene + 1) % SCENE_COUNT);
+        sound_note(700, .08f, WAVE_TRIANGLE, .3f, 0, 0);
+    } else if (fabsf(w->p.y - CONTROLS_LINK_Y) < 30 && linkview_pill(w, &lit)) {
+        linkview_pill_up(w);
     }
 }
 
-int songs_count(void) { return MUSIC_TRACKS; }
+int songs_count(void) { return music_count(); }
 
 song_t song_at(int i)
 {
@@ -450,6 +662,8 @@ song_t song_at(int i)
         { "Brick by brick", "Upbeat", 0xFFDA6B },
         { "Desert drive", "Late night", 0xFC86AE },
     };
+    const char *title = music_title(i);
+    if (title) return (song_t){ title, music_about(i), tune[i % MUSIC_TRACKS].color };
     return tune[i >= 0 && i < MUSIC_TRACKS ? i : 0];
 }
 
@@ -467,6 +681,55 @@ static void music_up(world_t *w, bool tap)
     else music_select(next);
 }
 
+/* ---------------------------------------------------------------- music bars */
+
+/*
+ * The Music screen's bars move in steps of 4 px, the odd ones and the even ones in turn, each
+ * 30 times a second. The small ones round home and the app menu move 15 times a second.
+ */
+#define BARS_TICK       (1.0f / 60)
+#define BARS_SMALL_TICK (1.0f / 30)
+
+static void bars_set(world_t *w, int half)
+{
+    const bool on = music_playing();
+    const float level = on ? music_level() : 0, t = (float)fmod(w->now, 6.2831853 * 5);
+    for (int i = half; i < BARS_MAX; i += 2) {
+        float v = on ? fabsf(sinf(i * .9f + t * 4) * cosf(i * .37f - t * 2.6f)) * (.35f + level) : .04f;
+        v = fminf(1, v);
+        w->bars.len[i] = (uint8_t)(4 * (int)((6 + v * 46) / 4 + .5f));
+        w->bars.alpha[i] = (uint8_t)(floorf((.45f + v * .55f) * 8) / 8 * 255 + .5f);
+    }
+}
+
+static void bars_set_small(world_t *w, int half)
+{
+    const float level = music_level(), t = (float)fmod(w->now, 6.2831853);
+    for (int i = half; i < BARS_SMALL; i += 2)
+        w->bars.small[i] = (uint8_t)((3 + level * 10 * fabsf(sinf(i * 2.3f + t * 5))) * 4 + .5f);
+}
+
+/* how many turns are due, never more than one for each half */
+static int bars_due(float *clock, float tick, float dt)
+{
+    int due = 0;
+    *clock += dt;
+    while (*clock > tick * .9f && due < 2) {
+        *clock -= tick;
+        due++;
+    }
+    if (*clock > tick) *clock = 0;
+    return due;
+}
+
+static void bars_step(world_t *w, float dt)
+{
+    for (int n = bars_due(&w->bars.clock, BARS_TICK, dt); n > 0; n--, w->bars.half ^= 1)
+        bars_set(w, w->bars.half);
+    for (int n = bars_due(&w->bars.small_clock, BARS_SMALL_TICK, dt); n > 0; n--, w->bars.small_half ^= 1)
+        bars_set_small(w, w->bars.small_half);
+}
+
 /* ---------------------------------------------------------------- the whole lot */
 
 void apps_init(world_t *w)
@@ -476,15 +739,16 @@ void apps_init(world_t *w)
     a->calc.hot = -1;
     a->focus.left = a->focus.total = 1500;
     a->draw.color = 3;
-    a->pet.need[0] = .55f;
-    a->pet.need[1] = .8f;
-    a->pet.need[2] = .4f;
     a->ctl.bright = 95;
     a->ctl.volume = 60;
     a->ctl.battery = -1;
     a->ink.x0 = 1;              /* nothing changed */
     a->ink.x1 = 0;
     bubbles_fill(&a->bubbles);
+    bars_set(w, 0);
+    bars_set(w, 1);
+    bars_set_small(w, 0);
+    bars_set_small(w, 1);
 }
 
 void apps_enter(world_t *w, view_t view)
@@ -500,7 +764,9 @@ void apps_enter(world_t *w, view_t view)
         if (!a->draw.any && !a->draw.offered) ink_sample(w);
         a->draw.offered = true;
         break;
-    case VIEW_PET: a->pet.say = 0; a->pet.food = false; a->pet.q = a->pet.qv = 0; break;
+    case VIEW_SPINNER:
+        a->spin = (spinner_t){ .a = a->spin.a, .third = a->spin.third };
+        break;
     case VIEW_BUBBLES: bubbles_fill(&a->bubbles); break;
     case VIEW_CONTROLS: a->ctl.zone = 0; break;
     default: break;
@@ -512,13 +778,18 @@ void apps_leave(world_t *w, view_t view)
     if (view == VIEW_DRAW) w->app.draw.pen = false;
     if (view == VIEW_CONTROLS) w->app.ctl.zone = 0;
     if (view == VIEW_CALC) w->app.calc.hot = -1;
+    if (view == VIEW_SETUP) netview_leave(w);
+    if (view == VIEW_LINK) linkview_leave(w);
 }
 
 void apps_step(world_t *w, float dt)
 {
+    netview_step(w, dt);
+    linkview_step(w);
+    bars_step(w, dt);
     switch (w->view) {
     case VIEW_BALANCE: balance_step(w, dt); break;
-    case VIEW_PET: pet_step(w, dt); break;
+    case VIEW_SPINNER: spin_step(w, dt); break;
     case VIEW_BUBBLES: bubbles_step(w, dt); break;
     case VIEW_DRAW: w->app.draw.empty_msg = fmaxf(0, w->app.draw.empty_msg - dt); break;
     default: break;
@@ -529,6 +800,10 @@ void apps_down(world_t *w, float x, float y)
 {
     apps_t *a = &w->app;
     switch (w->view) {
+    case VIEW_SPINNER: spin_down(w, x, y); break;
+    case VIEW_BALANCE:
+        a->bal.press = 0;
+        break;
     case VIEW_CALC:
         a->calc.hot = calc_key(x, y);
         if (a->calc.hot >= 0) sound_note(420.0f + a->calc.hot * 22, .05f, WAVE_TRIANGLE, .3f, 0, 0);
@@ -538,7 +813,11 @@ void apps_down(world_t *w, float x, float y)
         if (a->focus.rim) focus_set_from(&a->focus, x, y);
         break;
     case VIEW_DRAW: draw_down(w, x, y); break;
-    case VIEW_BUBBLES: bubbles_pop(w, x, y); break;
+    case VIEW_BUBBLES:
+        a->bubbles.lx = x;
+        a->bubbles.ly = y;
+        bubbles_pop(w, x, y);
+        break;
     case VIEW_CONTROLS:
         a->ctl.zone = x < 120 ? 1 : x > 346 ? 2 : 0;
         if (a->ctl.zone) controls_move(w, y);
@@ -551,6 +830,7 @@ void apps_move(world_t *w, float x, float y)
 {
     apps_t *a = &w->app;
     switch (w->view) {
+    case VIEW_SPINNER: spin_move(w, x, y); break;
     case VIEW_FOCUS:
         if (a->focus.rim) focus_set_from(&a->focus, x, y);
         break;
@@ -573,6 +853,13 @@ void apps_up(world_t *w, bool tap)
 {
     apps_t *a = &w->app;
     switch (w->view) {
+    case VIEW_BALANCE:
+        if (tap && a->bal.press >= 0) {
+            a->bal.take = .3f;
+            a->bal.sum[0] = a->bal.sum[1] = a->bal.sum[2] = 0;
+        }
+        a->bal.press = -1;
+        break;
     case VIEW_CALC: {
         const int k = calc_key(w->p.x, w->p.y);
         a->calc.hot = -1;
@@ -584,11 +871,11 @@ void apps_up(world_t *w, bool tap)
         a->focus.rim = false;
         break;
     case VIEW_DRAW: draw_up(w, tap); break;
-    case VIEW_PET:
-        if (tap) pet_up(w, w->p.x, w->p.y);
-        break;
+    case VIEW_SPINNER: spin_up(w, w->p.t_up); break;
     case VIEW_MUSIC: music_up(w, tap); break;
     case VIEW_CONTROLS: controls_up(w, tap); break;
+    case VIEW_SETUP: netview_up(w, tap); break;
+    case VIEW_LINK: linkview_up(w, tap); break;
     default: break;
     }
 }
@@ -597,9 +884,7 @@ bool world_background(world_t *w, double clock, float dt)
 {
     apps_t *a = &w->app;
     w->clock = clock;
-    if (w->view != VIEW_PET)
-        for (int i = 0; i < 3; i++) a->pet.need[i] = fmaxf(PET_LOW, a->pet.need[i] - dt * PET_AWAY_RATE);
-
+    (void)dt;
     focus_t *f = &a->focus;
     if (!f->run) return false;
     f->left = (float)fmax(0, f->end_at - clock);
@@ -616,8 +901,9 @@ bool world_background(world_t *w, double clock, float dt)
 
 bool world_busy(const world_t *w)
 {
-    /* a ball being kept level in the hand moves a little even when the device barely does */
-    return w->view == VIEW_BALANCE && hypotf(w->app.bal.vx, w->app.bal.vy) > 15;
+    /* somebody keeping the ball in the middle barely moves the device; a spinner going is in use */
+    if (netview_busy(w) || linkview_busy(w)) return true;   /* a code must stay up while the phone is used */
+    return (w->view == VIEW_BALANCE && w->in_hand) || (w->view == VIEW_SPINNER && w->app.spin.v != 0);
 }
 
 void world_set_ink(world_t *w, uint8_t *ink)
@@ -648,8 +934,7 @@ void world_keep(const world_t *w, kept_t *k)
 {
     const apps_t *a = &w->app;
     memset(k, 0, sizeof *k);
-    k->balance_best_ms = (uint32_t)(a->bal.best * 1000);
-    for (int i = 0; i < 3; i++) k->pet[i] = (uint8_t)(a->pet.need[i] * 100 + .5f);
+    memcpy(k->pet, a->old_pet, sizeof k->pet);
     k->bright = (uint8_t)a->ctl.bright;
     k->volume = (uint8_t)a->ctl.volume;
     k->quiet = a->ctl.quiet;
@@ -660,9 +945,7 @@ void world_keep(const world_t *w, kept_t *k)
 void world_restore(world_t *w, const kept_t *k)
 {
     apps_t *a = &w->app;
-    a->bal.best = k->balance_best_ms / 1000.0f;
-    if (k->pet[0] && k->pet[1] && k->pet[2])
-        for (int i = 0; i < 3; i++) a->pet.need[i] = clampf(k->pet[i] / 100.0f, PET_LOW, 1);
+    memcpy(a->old_pet, k->pet, sizeof a->old_pet);
     if (k->bright >= 25 && k->bright <= 100) {      /* zero: nothing was ever saved */
         a->ctl.bright = k->bright;
         a->ctl.volume = k->volume <= 100 ? k->volume : 60;
@@ -672,6 +955,28 @@ void world_restore(world_t *w, const kept_t *k)
     sound_set_volume(a->ctl.volume / 100.0f);
     sound_set_quiet(a->ctl.quiet);
     if (k->track < songs_count()) music_select(k->track);
+}
+
+/* The level has its own record, so kept_t keeps its size and nothing saved before is lost. */
+void world_keep_level(const world_t *w, level_kept_t *k)
+{
+    const apps_t *a = &w->app;
+    memset(k, 0, sizeof *k);
+    k->used = a->level_used;
+    k->set = a->level_set;
+    if (a->level_set)
+        for (int i = 0; i < 3; i++) k->g[i] = (int16_t)lroundf(a->level[i] * 10000);
+    k->best_ms = (uint32_t)(a->bal.best * 1000);
+}
+
+void world_restore_level(world_t *w, const level_kept_t *k)
+{
+    apps_t *a = &w->app;
+    float g[3] = { k->g[0] / 10000.0f, k->g[1] / 10000.0f, k->g[2] / 10000.0f };
+    a->level_used = k->used != 0;
+    a->level_set = k->set != 0 && unit3(g);
+    if (a->level_set) memcpy(a->level, g, sizeof a->level);
+    a->bal.best = k->best_ms / 1000.0f;
 }
 
 /* ---------------------------------------------------------------- keeping the drawing */

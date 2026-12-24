@@ -19,9 +19,15 @@ bool motion_feed(motion_t *m, float ax, float ay, float az, float dt)
         m->fx = m->rx = m->gx = ax;
         m->fy = m->ry = m->gy = ay;
         m->fz = m->rz = m->gz = az;
+        m->qx = m->mx = m->lx = ax;
+        m->qy = m->my = m->ly = ay;
+        m->qz = m->mz = m->lz = az;
         m->sx = ax;
         m->sy = ay;
         m->sz = az;
+        m->hx = ax;
+        m->hy = ay;
+        m->hz = az;
         return false;
     }
 
@@ -37,9 +43,34 @@ bool motion_feed(motion_t *m, float ax, float ay, float az, float dt)
     (void)dz;
     m->tilt_x = clamp1(TILT_SCREEN_X(dx, dy, dz) / TILT_FULL_G);
     m->tilt_y = clamp1(TILT_SCREEN_Y(dx, dy, dz) / TILT_FULL_G);
-    m->level_x = clamp1(TILT_SCREEN_X(m->fx, m->fy, m->fz) / TILT_FULL_G);
-    m->level_y = clamp1(TILT_SCREEN_Y(m->fx, m->fy, m->fz) / TILT_FULL_G);
+    const float kq = dt / (LEVEL_QUICK_S + dt);
+    m->qx += (ax - m->qx) * kq;
+    m->qy += (ay - m->qy) * kq;
+    m->qz += (az - m->qz) * kq;
+    const float km2 = dt / (LEVEL_LONG_S + dt);
+    m->mx += (ax - m->mx) * km2;
+    m->my += (ay - m->my) * km2;
+    m->mz += (az - m->mz) * km2;
+    float t = sqrtf((m->qx - m->mx) * (m->qx - m->mx) + (m->qy - m->my) * (m->qy - m->my)
+                    + (m->qz - m->mz) * (m->qz - m->mz)) / LEVEL_TREMBLE_G;
+    t *= t;
+    t *= t;
+    const float kl = dt / (LEVEL_STILL_S / (1 + t) + dt);
+    m->lx += (ax - m->lx) * kl;
+    m->ly += (ay - m->ly) * kl;
+    m->lz += (az - m->lz) * kl;
+    m->gravity_x = TILT_SCREEN_X(m->lx, m->ly, m->lz);
+    m->gravity_y = TILT_SCREEN_Y(m->lx, m->ly, m->lz);
     m->face_z = m->fz;
+
+    const float kh = fminf(1, dt / .5f), kw = fminf(1, dt / 1.0f);
+    m->hx += (m->fx - m->hx) * kh;
+    m->hy += (m->fy - m->hy) * kh;
+    m->hz += (m->fz - m->hz) * kh;
+    const float wx = m->fx - m->hx, wy = m->fy - m->hy, wz = m->fz - m->hz;
+    m->wander += (sqrtf(wx * wx + wy * wy + wz * wz) - m->wander) * kw;
+    m->hand_t = m->wander > HAND_G ? HAND_KEEP_S : fmaxf(0, m->hand_t - dt);
+    m->in_hand = m->hand_t > 0;
 
     /* Movement: the reading has to sit away from where it was, on one side, for a moment.
        Vibration goes both ways and averages out; a hand picking it up does not. */

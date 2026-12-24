@@ -113,9 +113,82 @@ int main(int argc, char **argv)
     w.p = (brick_pointer_t){ .on = true, .x = 390, .y = 120 };
     pose("13_eyes_follow", w);
 
+    /* played with: the moments the reaction mock shows */
+    {
+        static uint16_t pfb[SCREEN_PX * SCREEN_PX], pbg[SCREEN_PX * SCREEN_PX];
+        static render_t pr;
+        static const struct { const char *name; int kind, frame; } moment[] = {
+            { "40_tickled_giggle", 0, 34 }, { "41_tickled_fit", 0, 100 }, { "42_phew", 0, 240 }, { "43_stroked", 1, 60 },
+            { "44_in_love", 1, 135 }, { "45_poked", 2, 17 }, { "46_somersault", 2, 122 }, { "47_thrown", 3, 33 },
+            { "48_shaken", 4, 40 }, { "49_asleep", 5, 150 },
+        };
+        for (size_t m = 0; m < sizeof moment / sizeof moment[0]; m++) {
+            w = at(SCENE_SUNSET, 2.0);
+            if (moment[m].kind == 5) world_doze(&w);
+            render_init(&pr, pfb, pbg, pc_load_scene);
+            for (int f = 0; f <= moment[m].frame; f++) {
+                const float t = f / 60.0f;
+                if (moment[m].kind == 0) {
+                    const float x = 233 + 62 * sinf(t * 24), y = 262 + 10 * sinf(t * 5);
+                    if (f == 0) world_touch_down(&w, x, y, w.now);
+                    else if (f < 144) world_touch_move(&w, x, y, w.now);
+                    else if (f == 144) world_touch_up(&w, w.now);
+                } else if (moment[m].kind == 1) {
+                    const float u = fmodf(t * .62f, 1), k = u < .5f ? u * 2 : 2 - u * 2;
+                    const float x = 167 + 132 * k, y = 228 + 8 * sinf(t * 3);
+                    if (f == 0) world_touch_down(&w, x, y, w.now);
+                    else world_touch_move(&w, x, y, w.now);
+                } else if (moment[m].kind == 2) {
+                    static const int hit[4] = { 6, 39, 69, 99 };
+                    for (int i = 0; i < 4; i++) {
+                        if (f == hit[i]) world_touch_down(&w, 233 + (i * 70) % 50 - 20, 214, w.now);
+                        if (f == hit[i] + 4) world_touch_up(&w, w.now);
+                    }
+                } else if (moment[m].kind == 3) {
+                    if (f == 0) world_touch_down(&w, 233, 262, w.now);
+                    else if (f < 15) world_touch_move(&w, 233, 262, w.now);
+                    else if (f < 26) world_touch_move(&w, 233 + 190 * (f - 15) / 10.0f, 262 - 150 * (f - 15) / 10.0f, w.now);
+                    else if (f == 26) world_touch_up(&w, w.now);
+                } else if (moment[m].kind == 4 && f == 1) {
+                    world_shake(&w);
+                }
+                world_step(&w, 1.0f / 60);
+                render_frame(&pr, &w);
+            }
+            save(moment[m].name, &w);
+        }
+    }
+
+    /* the cable: home while it charges and when it is full, a low battery, an app, the controls */
+    const unsigned in = CHARGE_CABLE | CHARGE_BATTERY | CHARGE_CHARGING;
+    w = at(SCENE_NIGHT, 2.0);
+    world_set_charge(&w, 57, CHARGE_BATTERY);
+    world_set_charge(&w, 57, in);
+    for (int i = 0; i < 150; i++) world_step(&w, 1.0f / 60);
+    save("32_charging", &w);
+    world_set_charge(&w, 100, CHARGE_CABLE | CHARGE_BATTERY | CHARGE_FULL);
+    for (int i = 0; i < 90; i++) world_step(&w, 1.0f / 60);
+    save("33_full", &w);
+    w = at(SCENE_SUNSET, 2.0);
+    world_set_charge(&w, 9, CHARGE_BATTERY);
+    for (int i = 0; i < 6; i++) world_step(&w, 1.0f / 60);
+    save("34_low", &w);
+    w = at(SCENE_SUNSET, 2.0);
+    world_set_charge(&w, 57, CHARGE_BATTERY);
+    world_go(&w, VIEW_SPINNER, SCREEN_C, SCREEN_C);
+    world_set_charge(&w, 57, in);
+    for (int i = 0; i < 60; i++) world_step(&w, 1.0f / 60);
+    save("35_charging_in_app", &w);
+    world_go(&w, VIEW_MUSIC, SCREEN_C, SCREEN_C);
+    for (int i = 0; i < 180; i++) world_step(&w, 1.0f / 60);
+    save("36_charging_music", &w);
+    world_go(&w, VIEW_CONTROLS, SCREEN_C, SCREEN_C);
+    for (int i = 0; i < 60; i++) world_step(&w, 1.0f / 60);
+    save("37_charging_controls", &w);
+
     w = at(SCENE_SUNSET, 5.0);
-    w.view = VIEW_APPS;
-    w.ring_at = 0;
+    world_go(&w, VIEW_APPS, SCREEN_C, 440);
+    for (int i = 0; i < 60; i++) world_step(&w, 1.0f / 60);      /* the icons have to come in */
     save("14_apps", &w);
     w.sel = 0;
     save("15_apps_picked", &w);
@@ -160,12 +233,11 @@ int main(int argc, char **argv)
     w = at(SCENE_SUNSET, 1.0);
     world_go(&w, VIEW_BALANCE, 233, 233);
     w.wipe_at = -9;
-    w.app.bal = (balance_t){ .x = 70, .y = -52, .won_ago = 99, .deg = 4, .best = 2.4f, .ntrail = 16 };
-    for (int i = 0; i < 16; i++) {
-        w.app.bal.trail[i].x = 70 - (15 - i) * 5.0f;
-        w.app.bal.trail[i].y = -52 + (15 - i) * 2.0f;
-    }
+    w.app.bal = (balance_t){ .x = 70, .y = -52, .best = 2.4f, .shown_tenths = 42, .press = -1, .ring_age = 9 };
     save("20_balance", &w);
+    w.app.level_used = true, w.app.bal.say = LEVEL_SET, w.app.bal.say_left = 1, w.app.bal.ring_age = .15f;
+    w.app.bal.x = w.app.bal.y = 0, w.app.bal.hold = 1.6f, w.app.bal.best = 0;
+    save("20b_level_set", &w);
 
     w = at(SCENE_SUNSET, 1.0);
     world_set_ink(&w, ink);
@@ -185,6 +257,7 @@ int main(int argc, char **argv)
     static int16_t heard[2205];
     music_play(0);
     sound_render(heard, 2205, 22050);
+    world_step(&w, 1.0f / 30);        /* the bars move with the world, a few dozen times a second */
     save("23_music_playing", &w);
     music_pause();
     save("24_music_paused", &w);
@@ -205,9 +278,12 @@ int main(int argc, char **argv)
     save("27_focus_running", &w);
 
     w = at(SCENE_SUNSET, 1.0);
-    world_go(&w, VIEW_PET, 233, 233);
+    world_go(&w, VIEW_SPINNER, 233, 233);
     w.wipe_at = -9;
-    save("28_pet", &w);
+    w.app.spin.a = .5f;
+    save("28_spinner", &w);
+    w.app.spin.v = 60, w.app.spin.a = 1.1f;
+    save("28b_spinner_fast", &w);
 
     w = at(SCENE_SUNSET, 1.0);
     world_go(&w, VIEW_BUBBLES, 233, 233);

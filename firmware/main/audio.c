@@ -18,9 +18,11 @@
 
 static const char *TAG = "audio";
 
-#define RATE 22050          /* the board package's own I2S rate */
-#define BLOCK 256           /* samples per write, 11.6 ms */
-#define LEAD_BLOCKS 3       /* 35 ms of nothing while the amplifier wakes */
+/* make_songs.py makes the songs at 44.1 kHz, so nothing changes rate on the board. The board package's
+   own 22,050 Hz would dull real music; the codec has a clock setting for 44.1 kHz. */
+#define RATE SOUND_RATE
+#define BLOCK 512           /* samples per write, 11.6 ms */
+#define LEAD_BLOCKS 3       /* 32 ms of nothing while the amplifier wakes */
 #define AMP_OFF_AFTER (3 * RATE)
 #define IDLE_POLL_MS 10
 /* The codec's own level, 0 to 100 (85 is about -7 dB). Not heard on a real board yet: change it here. */
@@ -85,6 +87,8 @@ static void audio_task(void *arg)
         bool loud = false;
         for (int i = 0; i < BLOCK && !loud; i++) loud = s_block[i] != 0;
 
+        /* a quiet stretch in a song does not switch the amplifier off and on again */
+        if (!loud && amp_on && music_playing() && sound_volume() > 0) silent = 0;
         if (loud) {
             silent = 0;
             if (!amp_on) {

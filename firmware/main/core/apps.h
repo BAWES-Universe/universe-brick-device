@@ -10,20 +10,38 @@
 
 #define INK_PX 466
 #define INK_COLORS 9                /* 1..8 are the mock's pens, 9 the soft fill of the sample drawing */
-#define BAL_TRAIL 16
 #define BUBBLE_MAX 40
 #define CALC_DIGITS 9
 
 /* calculator signs */
 typedef enum { CALC_NONE, CALC_DIV, CALC_MUL, CALC_SUB, CALC_ADD } calc_op_t;
 
+typedef enum { LEVEL_QUIET, LEVEL_SET, LEVEL_RESET } level_say_t;
+
 typedef struct {
-    float x, y, vx, vy;             /* from the middle of the screen */
-    float hold, best, won_ago;      /* seconds */
-    float deg;                      /* how far from level, for the number at the top */
-    struct { float x, y; } trail[BAL_TRAIL];
-    int ntrail;
+    float x, y, vx, vy;             /* the ball, from the middle of the screen */
+    float tx, ty;                   /* where the angle says it belongs */
+    float g[3];                     /* gravity, smoothed; all zero before the first reading */
+    float deg;                      /* how far from the set level, in degrees */
+    int shown_tenths;               /* the number at the top, in tenths of a degree */
+    float shown_wait;               /* seconds before it may change again */
+    float hold, hand;               /* seconds in the middle, and of those in a hand */
+    bool won;                       /* the confetti for this stay in the middle has been thrown */
+    float best;                     /* longest time in the middle in a hand */
+    float press;                    /* seconds the finger has rested; under zero: not counting */
+    float take;                     /* seconds of readings still to average for a new level */
+    float sum[3];
+    level_say_t say;
+    float say_left, ring_age;
 } balance_t;
+
+/* The level a tap sets. Kept over a restart, apart from kept_t. */
+typedef struct {
+    uint8_t used;                   /* a tap has set it at least once: no more "Tap to set level" */
+    uint8_t set;                    /* g is the level; else true level */
+    int16_t g[3];                   /* gravity when it was set, in ten-thousandths */
+    uint32_t best_ms;               /* the best time of the level as it is now */
+} level_kept_t;
 
 typedef struct {
     double a;
@@ -59,17 +77,28 @@ typedef struct {
     bool offered;                   /* the sample drawing has had its turn: an empty page stays empty */
 } draw_t;
 
+#define SPIN_SAMPLES 8
+
 typedef struct {
-    float need[3];                  /* food, play, clean: .05..1 */
-    float q, qv;
-    bool food;
-    float fy, fv;
-    int food_kind, say;
-} pet_t;
+    float a, v;                     /* turned by (radians, clockwise), and how fast (rad/s) */
+    bool touch, grab;               /* a finger is on it; and it is being turned by it */
+    float finger;                   /* the finger's angle when last heard from */
+    float before;                   /* the speed when the finger arrived */
+    float turned;                   /* how far this finger has turned it */
+    struct { float turned; double t; } past[SPIN_SAMPLES];
+    int npast;
+    float spun_for, dizzy;          /* seconds of a long spin; seconds still dizzy */
+    int third;                      /* which third of a turn it is in, for the tick */
+    float streak;                   /* where the streaks of the blur have got to */
+} spinner_t;
 
 typedef struct {
     int n;
-    struct { int16_t x, y; float popped; bool gone; } b[BUBBLE_MAX];   /* popped: seconds ago */
+    /* popped: seconds ago; back: seconds until it returns, in a new sheet */
+    struct { int16_t x, y; float popped, back; bool gone; } b[BUBBLE_MAX];
+    uint64_t redo;                  /* bubbles whose place in the still picture must be painted again */
+    float lx, ly;                   /* where the finger last was */
+    bool coming;                    /* a new sheet is on its way */
 } bubbles_t;
 
 typedef struct {
@@ -83,10 +112,13 @@ typedef struct {
 
 typedef struct {
     balance_t bal;
+    float level[3];                 /* gravity as it was at the tap, unit length */
+    bool level_set, level_used;
     calc_t calc;
     focus_t focus;
     draw_t draw;
-    pet_t pet;
+    spinner_t spin;
+    uint8_t old_pet[3];             /* the Pet app's three numbers, kept as they were saved */
     bubbles_t bubbles;
     controls_t ctl;
     ink_t ink;
@@ -95,7 +127,7 @@ typedef struct {
 /* What is kept over a restart */
 typedef struct {
     uint32_t balance_best_ms;
-    uint8_t pet[3];                 /* percent */
+    uint8_t pet[3];                 /* not used any more; kept so that nothing saved is lost */
     uint8_t bright, volume, quiet, track;
     int8_t up_votes;
 } kept_t;
@@ -109,6 +141,12 @@ typedef struct {
     const char *name, *about;
     uint32_t color;
 } song_t;
+
+/* turns a minute, either way */
+float spin_rpm(const spinner_t *s);
+#define BAL_EDGE      196.0f    /* the ball at the rim */
+/* px from the middle that an angle from level puts the ball */
+float bal_reach(float deg);
 
 int songs_count(void);
 song_t song_at(int i);

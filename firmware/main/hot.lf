@@ -1,0 +1,17 @@
+# The second timing build only: our own loops that paint and pack the picture, in internal memory.
+# Function by function: what only builds the list of things to draw stays in flash.
+[mapping:brick_hot]
+archive: libmain.a
+entries:
+    render:paint (noflash_text)
+    render:ellipse_edge (noflash_text)
+    render:repaint (noflash_text)
+    render:strip_pack (noflash_text)
+    draw_apps:apps_paint (noflash_text)
+    draw_apps:fill_shape (noflash_text)
+    draw_apps:paint_spin (noflash_text)
+    draw_apps:arc_piece (noflash_text)
+    draw_fun:fun_paint_sticker (noflash_text)
+    draw_fun:fun_paint_ripple (noflash_text)
+    draw_net:net_paint (noflash_text)
+    bars:bars_paint (noflash_text)
