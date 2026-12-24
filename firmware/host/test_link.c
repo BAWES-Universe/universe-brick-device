@@ -981,6 +981,39 @@ static void singles(void)
     run(&b, &g, 20);
     CHECK(link_view(&b.l)->linked && g.links == 1, "linked after the second look");
 
+    /* the same, and the take-back cannot be written: it is asked about again, not left at "Linking" */
+    board_new(&b, 37);
+    gw_new(&g, 2);
+    link_request(&b.l, LINKREQ_BEGIN, 0);
+    run(&b, &g, 10);
+    g.pairing = P_CONFIRM;
+    run(&b, &g, 10);
+    b.open = false;
+    link_closed(&b.l);
+    link_request(&b.l, LINKREQ_YES, 0);
+    snprintf(g.names[0], sizeof g.names[0], "Another Brick");
+    b.fail_keep = true;
+    run(&b, &g, 40);
+    CHECK(b.l.s.stage == LINK_KEPT_ANSWERING && !g.links, "kept as it was");
+    b.fail_keep = false;
+    run(&b, &g, 400);
+    CHECK(link_view(&b.l)->stage == LINKV_CONFIRM && !g.links, "stuck at Linking");
+
+    /* a wipe that fails: the old list of Bricks is written over, not left for the next account */
+    link_up(&b, &g, 2, 38);
+    b.fail_wipe = true;
+    link_request(&b.l, LINKREQ_UNLINK, 0);
+    CHECK(!b.has_b || !b.nv_b.n, "the old list stayed: %u", (unsigned)b.nv_b.n);
+    link_up(&b, &g, 2, 39);
+    b.fail_wipe = b.fail_keep = true;
+    link_request(&b.l, LINKREQ_UNLINK, 0);
+    link_request(&b.l, LINKREQ_BEGIN, 0);
+    CHECK(b.nv_b.n == 2, "nothing could be written");
+    b.fail_keep = false;
+    gw_new(&g, 2);
+    run(&b, &g, 10);
+    CHECK(b.l.s.key_len && (!b.has_b || !b.nv_b.n), "a new identity beside the old list: %u", (unsigned)b.nv_b.n);
+
     /* the list's revision never comes round to 0, which would mean "not said" */
     link_up(&b, &g, 2, 36);
     b.l.v.bricks_rev = 65535;

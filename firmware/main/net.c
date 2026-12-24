@@ -100,10 +100,10 @@ static void say_number(const char *words, int number)
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
-static void post(msg_type_t type, int value)
+static bool post(msg_type_t type, int value)
 {
     const msg_t m = { .type = (uint8_t)type, .value = (int16_t)value };
-    if (s_queue) xQueueSend(s_queue, &m, pdMS_TO_TICKS(100));
+    return s_queue && xQueueSend(s_queue, &m, pdMS_TO_TICKS(100)) == pdTRUE;
 }
 
 /* -------------------------------------------------------------- what is remembered */
@@ -772,7 +772,9 @@ void net_start(void)
 
 void net_request(unsigned requests)
 {
-    if (requests) post(MSG_REQUEST, (int)requests);
+    static bool forget_owed;    /* the queue had no room, and the person has already asked to forget */
+    if (forget_owed) requests |= NETREQ_FORGET;
+    if (requests) forget_owed = !post(MSG_REQUEST, (int)requests) && (requests & NETREQ_FORGET);
 }
 
 void net_sleep(bool asleep) { atomic_store(&s_want_asleep, asleep); }

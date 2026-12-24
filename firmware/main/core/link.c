@@ -118,10 +118,17 @@ static void show_bricks(link_t *l)
     l->v.bricks_rev = next_rev(l->v.bricks_rev);
 }
 
+static void keep_bricks(link_t *l);
+
 static bool keep(link_t *l)
 {
     if (l->io.keep_secrets(l->io.ctx, &l->s)) {
-        l->wipe_due = false;        /* written over: what was to be wiped is gone, and this must stay */
+        /* written over: what was to be wiped is gone, and this must stay. The list of Bricks is a
+         * record of its own, so the old one is written over too */
+        if (l->wipe_due) {
+            l->wipe_due = false;
+            keep_bricks(l);
+        }
         return true;
     }
     note(l, "could not keep the link");
@@ -182,7 +189,10 @@ static void forget(link_t *l)
     l->s.version = LINK_KEPT_VERSION;
     l->b.version = LINK_KEPT_VERSION;
     /* a wipe that failed: an empty record over the old one, so that a restart cannot bring it back */
-    if (l->wipe_due) l->io.keep_secrets(l->io.ctx, &l->s);
+    if (l->wipe_due) {
+        l->io.keep_secrets(l->io.ctx, &l->s);
+        l->io.keep_bricks(l->io.ctx, &l->b);
+    }
     l->public_key[0] = 0;
     l->device_code[0] = l->approval[0] = 0;
     l->starting = l->checking = false;
@@ -484,10 +494,15 @@ static void on_confirm(link_t *l, const cJSON *o)
             say_answer(l, true, l->s.device_code, l->s.approval);
             return;
         }
+        const link_secrets_t was = l->s;
         l->s.stage = LINK_KEPT_NONE;        /* it changed: the person is asked again */
         memcpy(l->device_code, l->s.device_code, sizeof l->device_code);
         if (l->expires_at <= l->now) l->expires_at = l->now + 600000;       /* not known after a restart */
-        if (!keep(l)) return;
+        if (!keep(l)) {
+            l->s = was;     /* asked about again on the next connection */
+            later(l);
+            return;
+        }
     }
     const bool other = strcmp(approval, l->approval) != 0;
     memcpy(l->approval, approval, sizeof approval);
