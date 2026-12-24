@@ -81,7 +81,9 @@ static const char PAGE[] =
     "async function watch(){try{const j=await(await fetch('/status',{cache:'no-store'})).json();misses=0;"
     "if(j.stage==='done'){say(j.fail==='nointernet'?S.untimed:S.done);return}"
     "if(j.stage==='failed'){say(S[j.fail==='other'?'other_fail':j.fail]||S.other_fail);busy(false);return}"
-    "if(j.stage==='off'){say(S.closed);return}}"
+    "if(j.stage==='off'){say(S.closed);return}"
+    /* still waiting: the request never reached the Brick, so the form comes back */
+    "if(j.stage==='waiting'||j.stage==='page'){say(S.other_fail);busy(false);return}}"
     "catch(e){if(++misses>8){say(S.lost);busy(false);return}}timer=setTimeout(watch,900)}"
     "$('go').onclick=async()=>{clearTimeout(timer);misses=0;const q=new URLSearchParams({"
     "ssid:typed?$('name').value:pick.name,pass:$('pw').value,"
