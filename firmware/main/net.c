@@ -28,7 +28,6 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "lwip/apps/sntp.h"
 #include "lwip/dns.h"
 #include "lwip/inet.h"
 #include "nvs.h"
@@ -272,19 +271,24 @@ static void rejoin_saved(void)
 }
 
 /* The last network's answer for the time server must not count for this one. */
-static esp_err_t forget_names(void *ctx)
+static esp_err_t clear_names(void *ctx)
 {
     (void)ctx;
     dns_clear_cache();
-    sntp_setserver(0, NULL);            /* the address it had; this drops the name too */
-    sntp_setservername(0, TIME_SERVER);
     return ESP_OK;
+}
+
+static void forget_names(void)
+{
+    esp_netif_tcpip_exec(clear_names, NULL);    /* lwIP is only touched from its own task */
+    esp_sntp_setserver(0, NULL);                /* the address it had; this drops the name too */
+    esp_sntp_setservername(0, TIME_SERVER);
 }
 
 static void ask_time(void)
 {
     s_asked_at = now_ms();
-    esp_netif_tcpip_exec(forget_names, NULL);
+    forget_names();
     s_second = false;
     if (!s_sntp) {
         s_sntp = esp_netif_sntp_start() == ESP_OK;
