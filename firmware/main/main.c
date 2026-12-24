@@ -313,9 +313,9 @@ static bool ink_load(world_t *w)
         return false;
     }
     const esp_err_t err = nvs_get_blob(s_nvs, "ink", packed, &size);
-    if (err == ESP_OK) world_load_ink(w, packed, size);
+    const bool read = err == ESP_ERR_NVS_NOT_FOUND || (err == ESP_OK && world_load_ink(w, packed, size));
     free(packed);
-    return err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND;
+    return read;
 }
 
 static bool ink_save(const uint8_t *packed, size_t size)

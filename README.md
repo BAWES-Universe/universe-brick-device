@@ -70,7 +70,7 @@ This is the start of a [Universe](https://universe.bawes.net) Brick you can carr
 | Flappy Brick | Tap to fly between the walls |
 | Bubble wrap | Pop them all |
 
-Your scene, best scores, drawing, pet and settings are kept when you restart. The drawing is saved when you leave **Draw** or when the screen dozes off. Before you unplug, press **BOOT** to leave it and wait 15 seconds, which leaves time for a second try if the first save fails. The Brick does not show that a save worked (only the monitor reports a failed one), so take a photo of any drawing you would hate to lose. A very busy drawing is not kept, and the one saved before it stays. The pet’s needs are saved only once a minute, so also wait about 75 seconds after looking after it.
+Your scene, best scores, drawing, pet and settings are kept when you restart. The drawing is saved when you leave **Draw** or when the screen dozes off. Before you unplug, press **BOOT** to leave it and wait 15 seconds, which leaves time for a second try if the first save fails. The Brick does not show that a save worked (only the monitor reports a failed one), so take a photo of any drawing you would hate to lose. If it cannot save drawings at all, because it is low on memory or an old one will not load, only the monitor says so, as the Brick starts. A very busy drawing is not kept, and the one saved before it stays. The pet’s needs are saved only once a minute, so also wait about 75 seconds after looking after it.
 
 ## Get the board
 
