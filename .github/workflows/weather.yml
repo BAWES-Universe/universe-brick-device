@@ -1,0 +1,69 @@
+# Makes the weather sheet every hour: firmware/weather/README.md. Needs Settings > Pages > Source
+# set to "GitHub Actions". The sheet is then at https://<owner>.github.io/<repo>/weather.txt.
+# This is the repository's whole Pages site: nothing else may be published to it without that file.
+name: weather sheet
+on:
+  schedule:
+    - cron: "17 * * * *"    # not on the hour, as MET Norway asks
+  workflow_dispatch:
+permissions:
+  contents: write           # the heartbeat branch, below
+  actions: write            # keeping this workflow switched on
+  pages: write
+  id-token: write
+concurrency:
+  group: weather-sheet
+  cancel-in-progress: false
+jobs:
+  sheet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache/restore@v5
+        with:
+          path: state.json
+          key: weather-state-${{ github.run_id }}
+          restore-keys: weather-state-
+      - run: python3 firmware/weather/make_sheet.py
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: state.json
+          key: weather-state-${{ github.run_id }}
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: public
+      - uses: actions/deploy-pages@v5
+      # GitHub switches timed workflows off in a public repository with no activity for 60 days.
+      - name: stay switched on
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/weather.yml/enable"
+      # A commit a month, on a branch of its own: main may only be changed by a pull request.
+      - name: heartbeat
+        if: always()
+        continue-on-error: true
+        run: |
+          branch=weather-heartbeat
+          git fetch -q --depth=1 origin "+$branch:refs/remotes/origin/$branch" || true
+          last=$(git log -1 --format=%ct)
+          from=HEAD
+          if git rev-parse -q --verify "origin/$branch" > /dev/null; then
+            from="origin/$branch"
+            beat=$(git log -1 --format=%ct "$from")
+            if [ "$beat" -gt "$last" ]; then last=$beat; fi
+          fi
+          if [ $(( $(date +%s) - last )) -gt $(( 30 * 86400 )) ]; then
+            git switch -q -C "$branch" "$from"
+            mkdir -p firmware/weather
+            date -u +%F > firmware/weather/alive.txt
+            git add firmware/weather/alive.txt
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -q -m "weather: still running"
+            git push -q origin "$branch"
+          fi

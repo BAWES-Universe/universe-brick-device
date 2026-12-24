@@ -55,3 +55,5 @@ jobs:
           ./build-host/test_net
           ./build-host/test_strips
           ./build-host/test_link
+      - name: Test the weather sheet job (against a pretend MET Norway)
+        run: python3 firmware/weather/test_make_sheet.py
