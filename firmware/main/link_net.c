@@ -312,6 +312,13 @@ void link_net_start(void)
         say("not enough memory for linking");
         free(kept);
         free(bricks);
+        free(s_link);
+        free(s_view);
+        free(s_in);
+        s_link = NULL, s_view = NULL, s_in = NULL;
+        if (s_lock) vSemaphoreDelete(s_lock);
+        s_lock = NULL;
+        if (queue) vQueueDelete(queue);
         return;
     }
     const link_io_t io = { .open = io_open, .close = io_close, .send = io_send, .keep_secrets = io_keep_secrets,
