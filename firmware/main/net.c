@@ -72,6 +72,7 @@ static int s_rssi;
 
 /* only the net task */
 static wifi_creds_t s_saved;        /* ssid empty: none */
+static bool s_no_pass;                /* its password did not read: shown and can be forgotten, never joined */
 static clock_rule_t s_rule;
 static bool s_inited, s_started, s_asleep, s_ap, s_sta_up, s_has_ip, s_synced_now, s_time_known, s_sntp;
 static int s_attempt;
@@ -115,9 +116,10 @@ static void saved_load(void)
     if (nvs_open(NAMESPACE, NVS_READONLY, &h) != ESP_OK) return;
     size_t a = sizeof s_saved.ssid, b = sizeof s_saved.pass, c = sizeof s_saved.zone;
     if (nvs_get_str(h, "ssid", s_saved.ssid, &a) != ESP_OK) s_saved.ssid[0] = 0;
-    /* a name whose password did not read is not a saved network: an empty password would join an open
-     * one of the same name. A network that is open was saved with an empty password, and reads */
-    if (nvs_get_str(h, "pass", s_saved.pass, &b) != ESP_OK) s_saved.ssid[0] = s_saved.pass[0] = 0;
+    /* joining with an empty password in its place would take an open network of the same name. A network
+     * that is open was saved with an empty password, and reads */
+    s_no_pass = nvs_get_str(h, "pass", s_saved.pass, &b) != ESP_OK;
+    if (s_no_pass) s_saved.pass[0] = 0;
     if (nvs_get_str(h, "zone", s_saved.zone, &c) != ESP_OK) s_saved.zone[0] = 0;
     if (nvs_get_i16(h, "off", &s_saved.offset_min) != ESP_OK) s_saved.offset_min = 0;
     nvs_close(h);
@@ -256,7 +258,7 @@ static void join(const wifi_creds_t *c)
     cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
     cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-    s_on_saved = !strcmp(c->ssid, s_saved.ssid) && !strcmp(c->pass, s_saved.pass);
+    s_on_saved = !s_no_pass && !strcmp(c->ssid, s_saved.ssid) && !strcmp(c->pass, s_saved.pass);
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
     if (err == ESP_OK) err = esp_wifi_connect();
     memset(&cfg, 0, sizeof cfg);
@@ -273,7 +275,7 @@ static void leave(void)
 static void rejoin_saved(void)
 {
     s_retry_at = 0;
-    if (!s_saved.ssid[0] || s_asleep || s_ap || s_sta_up || !radio_on()) return;
+    if (!s_saved.ssid[0] || s_no_pass || s_asleep || s_ap || s_sta_up || !radio_on()) return;
     join(&s_saved);
 }
 
@@ -496,6 +498,7 @@ static void act(int what)
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_saved = s_setup.trial;
         xSemaphoreGive(s_lock);
+        s_no_pass = false;
         s_rule = clock_rule_for(s_saved.zone, s_saved.offset_min);
         saved_store();
         s_attempt = 0;
@@ -548,6 +551,7 @@ static void forget(void)
 {
     close_setup();
     memset(&s_saved, 0, sizeof s_saved);
+    s_no_pass = false;
     saved_store();
     if (s_started) leave();
     radio_off();
