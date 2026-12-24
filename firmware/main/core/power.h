@@ -36,6 +36,13 @@
 #define FACE_VOTES_NEEDED        2    /* touches on a flat screen before it trusts which way is up */
 #define FACE_VOTES_MAX           5
 
+/* ---- the power button (PWR). Holding it for about 10 s cuts the power, which the power chip does
+   on its own; the software only ever listens. */
+#define POWER_KEY_SHORT_MS    1000    /* let go sooner than this: sleep or wake. Longer does nothing. */
+#define POWER_KEY_STUCK_MS   15000    /* down this long without a break: not a button, stop listening */
+#define POWER_KEY_QUIET_MS    2000    /* after it put the screen to sleep, movement does not count: the
+                                         hand is still on it */
+
 /* ---- how often things run */
 #define MOTION_READ_AWAKE_MS     10
 #define MOTION_READ_ASLEEP_MS    37   /* not a multiple of mains hum, so it does not alias to a steady push */
@@ -72,6 +79,18 @@ typedef struct {
     uint32_t down_ms;       /* how long it has been face down */
     bool face_down;
 } power_t;
+
+typedef struct {
+    bool seen_up;       /* held since start-up does not count: switching on is done with it */
+    bool down;
+    bool deaf;          /* stuck down once, never listened to again */
+    uint32_t held_ms;
+} power_key_t;
+
+typedef enum { KEY_NOTHING, KEY_SHORT, KEY_STUCK } key_event_t;
+
+/* One frame. KEY_SHORT as a short press is let go; KEY_STUCK once, when it gives up on the pin. */
+key_event_t power_key(power_key_t *k, uint32_t gap_ms, bool down);
 
 void power_init(power_t *p);
 /*

@@ -1,0 +1,16 @@
+# Generated and third-party files are left out of review.
+reviews:
+  path_filters:
+    # third-party code, bundled as published
+    - "!firmware/main/core/minimp3.h"
+    - "!firmware/main/core/minimp3_LICENSE"
+    - "!firmware/main/core/qrcodegen.c"
+    - "!firmware/main/core/qrcodegen.h"
+    # written by the scripts in firmware/tools
+    - "!firmware/main/core/brick_art.h"
+    - "!firmware/main/core/brick_ui.h"
+    - "!firmware/main/core/net_ui.h"
+    - "!firmware/main/core/stickers.h"
+    - "!firmware/main/core/zones.h"
+    # written by the build
+    - "!firmware/sdkconfig.final"

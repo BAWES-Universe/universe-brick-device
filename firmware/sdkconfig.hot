@@ -1,0 +1,2 @@
+# The second timing build only.
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y

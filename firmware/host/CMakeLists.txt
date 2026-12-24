@@ -2,6 +2,7 @@
 #   cmake -S host -B build-host [-DLVGL_DIR=...] && cmake --build build-host -j
 #   ./build-host/brick_test            host tests
 #   ./build-host/brick_snap out_dir    pictures (PPM) of each scene and mood
+#   ./build-host/brick_speed           every screen played for 5 s: fails if one is too slow
 # LVGL_DIR defaults to the copy that "idf.py build" downloads.
 cmake_minimum_required(VERSION 3.16)
 project(brick_host C)
@@ -16,7 +17,7 @@ target_include_directories(lvgl PUBLIC ${LVGL_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE)
 target_compile_options(lvgl PRIVATE -w)
 
-add_library(brick STATIC ${MAIN}/core/world.c ${MAIN}/core/motion.c ${MAIN}/core/render.c ${MAIN}/core/power.c ${MAIN}/core/apps.c ${MAIN}/core/draw_apps.c ${MAIN}/core/sound.c ${MAIN}/screen.c pc.c)
+add_library(brick STATIC ${MAIN}/core/world.c ${MAIN}/core/motion.c ${MAIN}/core/render.c ${MAIN}/core/power.c ${MAIN}/core/apps.c ${MAIN}/core/draw_apps.c ${MAIN}/core/reactions.c ${MAIN}/core/draw_fun.c ${MAIN}/core/bars.c ${MAIN}/core/charge.c ${MAIN}/core/sound.c ${MAIN}/core/pack.c ${MAIN}/core/player.c ${MAIN}/core/mp3.c ${MAIN}/core/setup.c ${MAIN}/core/portal.c ${MAIN}/core/clock.c ${MAIN}/core/netview.c ${MAIN}/core/draw_net.c ${MAIN}/core/linkview.c ${MAIN}/core/draw_link.c ${MAIN}/core/qrcodegen.c ${MAIN}/screen.c pc.c)
 target_include_directories(brick PUBLIC ${MAIN} ${MAIN}/core ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(brick PRIVATE ASSET_DIR="${MAIN}/assets")
 target_link_libraries(brick PUBLIC lvgl m)
@@ -28,7 +29,7 @@ if(SANITIZE)
   target_compile_options(brick PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
 endif()
 
-foreach(t brick_test brick_snap)
+foreach(t brick_test brick_snap brick_speed test_strips)
   string(REPLACE brick_ "" src ${t})
   add_executable(${t} ${src}.c)
   target_link_libraries(${t} PRIVATE brick)
@@ -38,3 +39,31 @@ target_compile_options(brick PRIVATE -Wall -Wextra -Wshadow -Wno-unused-paramete
 
 add_executable(test_sound test_sound.c)
 target_link_libraries(test_sound PRIVATE brick)
+
+add_executable(test_music test_music.c)
+target_link_libraries(test_music PRIVATE brick pthread)
+target_compile_definitions(test_music PRIVATE TONES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tones")
+target_compile_options(test_music PRIVATE -Wall -Wextra -Wshadow)
+
+add_executable(test_net test_net.c)
+target_link_libraries(test_net PRIVATE brick)
+target_compile_definitions(test_net PRIVATE MAIN_DIR="${MAIN}")
+target_compile_options(test_net PRIVATE -Wall -Wextra -Wshadow)
+
+# linking, with the cJSON and mbedTLS that ESP-IDF builds into the board
+set(IDF_DIR $ENV{IDF_PATH} CACHE PATH "ESP-IDF, for the linking test")
+if(EXISTS ${IDF_DIR}/components/mbedtls/mbedtls/library)
+  file(GLOB MBEDTLS_SRC ${IDF_DIR}/components/mbedtls/mbedtls/library/*.c)
+  add_library(mbed STATIC ${MBEDTLS_SRC} ${IDF_DIR}/components/json/cJSON/cJSON.c)
+  target_include_directories(mbed PUBLIC ${IDF_DIR}/components/mbedtls/mbedtls/include ${IDF_DIR}/components/json/cJSON)
+  target_include_directories(mbed PRIVATE ${IDF_DIR}/components/mbedtls/mbedtls/library)
+  target_compile_options(mbed PRIVATE -w)
+  add_executable(test_link test_link.c ${MAIN}/core/link.c ${MAIN}/core/link_crypto.c)
+  target_include_directories(test_link PRIVATE ${MAIN}/core)
+  target_link_libraries(test_link PRIVATE mbed)
+  target_compile_options(test_link PRIVATE -Wall -Wextra -Wshadow)
+  add_executable(link_pipe link_pipe.c ${MAIN}/core/link.c ${MAIN}/core/link_crypto.c)
+  target_include_directories(link_pipe PRIVATE ${MAIN}/core)
+  target_link_libraries(link_pipe PRIVATE mbed)
+  target_compile_options(link_pipe PRIVATE -Wall -Wextra -Wshadow)
+endif()

@@ -10,6 +10,9 @@
 #define MAX_STEP (1.0f / 60.0f)   /* movement is worked out in steps no longer than this */
 #define GAME_STEP (1.0f / 120.0f) /* so the game plays the same at any frame rate */
 #define MAX_FRAME .1f             /* a longer stall than this slows time instead of jumping */
+#define REACT_S 1.3f              /* the Brick's answer to the cable */
+#define LOW_PERCENT 15            /* heavy eyes */
+#define EMPTY_PERCENT 5           /* one quiet warning */
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -32,14 +35,17 @@ void world_init(world_t *w, scene_t scene, int color, uint32_t seed)
     w->b.x = SCREEN_C;
     w->b.y = HOME_Y;
     w->scene = (unsigned)scene < SCENE_COUNT ? scene : SCENE_SUNSET;
-    w->color = color >= 0 && color < BRICK_COLORS ? color : 0;
+    w->color = w->own_color = color >= 0 && color < BRICK_COLORS ? color : 0;
     w->blink_t = 2.0f;
     w->sel = SEL_NONE;
     w->wipe_at = -9;
+    w->power.in_at = w->power.react_at = w->power.full_at = -100;
     w->rng = seed ? seed : 0x42524943u;
     w->pose.face = FACE_REST;
     w->pose.x = w->b.x;
     w->pose.y = w->b.y;
+    w->pose.shadow = 74;
+    fun_clear(w);
     apps_init(w);
 }
 
@@ -62,7 +68,10 @@ static void physics(world_t *w, float dt)
         const float f = expf(-1.5f * dt);
         b->vx *= f;
         b->vy *= f;
-        if (tilt <= .12f && hypotf(b->vx, b->vy) < 45) b->free = false;
+        if (tilt <= .12f && hypotf(b->vx, b->vy) < 45) {
+            b->free = false;
+            fun_settled(w);
+        }
     } else {
         b->vx += ((HOME_X - b->x) * 130 - b->vx * 14) * dt;
         b->vy += ((HOME_Y - b->y) * 130 - b->vy * 14) * dt;
@@ -83,6 +92,7 @@ static void physics(world_t *w, float dt)
                 b->qv += fminf(9, v / 90);
                 sound_note(150 + v / 6, .07f, WAVE_TRIANGLE, .3f, 0, 0);
                 w->blink_t = .1f;
+                fun_bounce(w, nx, ny, v);
             }
         }
     }
@@ -174,10 +184,20 @@ void world_app_spot(int i, float *x, float *y)
     *y = SCREEN_C + sinf(a) * APPS_R;
 }
 
+const char *world_view_name(view_t view)
+{
+    if (view == VIEW_HOME) return "home";
+    if (view == VIEW_APPS) return "app menu";
+    if (view == VIEW_CONTROLS) return "controls";
+    if (view == VIEW_SETUP) return "Wi-Fi setup";
+    if (view == VIEW_LINK) return "link to Universe";
+    return world_app_name((int)view - VIEW_FIRST_APP);
+}
+
 const char *world_app_name(int i)
 {
     static const char *const name[APP_COUNT] = {
-        "Balance", "Draw", "Music", "Calculator", "Focus", "Pet", "Flappy Brick", "Bubble wrap",
+        "Balance", "Draw", "Music", "Calculator", "Focus", "Spinner", "Flappy Brick", "Bubble wrap",
     };
     return i >= 0 && i < APP_COUNT ? name[i] : "";
 }
@@ -207,6 +227,68 @@ static void ring_point(world_t *w, float x, float y)
 }
 
 /* The change of screen itself: no sound, and the app is left as it was. */
+static float eased(double now, double from, double seconds)
+{
+    const float t = (float)((now - from) / seconds);
+    return t < 0 ? 0 : t > 1 ? 1 : t;
+}
+
+bool world_icons_leaving(const world_t *w)
+{
+    return (w->icons.mode == ICONS_HOME || w->icons.mode == ICONS_AWAY) && w->now - w->icons.at < ICONS_LEAVE_S;
+}
+
+void world_icon(const world_t *w, int i, float *u, float *size)
+{
+    const float u0 = w->icons.from_u[i], s0 = w->icons.from_s[i];
+    if (w->icons.mode == ICONS_IN) {
+        /* one after another out of the middle; one already on the glass turns round where it is */
+        const float t = eased(w->now, w->icons.at + (s0 > 0 ? 0 : i * .035), .35);
+        const float e = 1 - (1 - t) * (1 - t) * (1 - t);
+        *u = u0 + (1 - u0) * e;
+        *size = s0 + (1 - s0) * e;
+    } else if (w->icons.mode == ICONS_HOME) {
+        /* the way in, backwards: the last one first */
+        const float t = eased(w->now, w->icons.at + (APP_COUNT - 1 - i) * .008, .16);
+        *u = u0 * (1 - t * t);
+        *size = s0 * (1 - t * t);
+    } else if (w->icons.mode == ICONS_AWAY && i == w->icons.chosen) {
+        /* swells once and is gone as the circle opens out of it */
+        const float t = eased(w->now, w->icons.at, .22);
+        *u = u0;
+        *size = s0 * (1 + .45f * sinf(TAU_F / 2 * t)) * (1 - t * t * t);
+    } else if (w->icons.mode == ICONS_AWAY) {
+        /* out past the rim, the chosen one's neighbours first */
+        int k = i > w->icons.chosen ? i - w->icons.chosen : w->icons.chosen - i;
+        if (k > APP_COUNT / 2) k = APP_COUNT - k;
+        const float t = eased(w->now, w->icons.at + (k - 1) * .015, .22), e = t * t;
+        *u = u0 + (290 / APPS_R - u0) * e;
+        *size = s0 * (1 - .75f * t);          /* smaller at once: that is what keeps it cheap */
+    } else {
+        *u = *size = 0;
+    }
+}
+
+/* Starts the icons off in a new direction from wherever each of them is. */
+static void turn_icons(world_t *w, int mode, int chosen)
+{
+    float u[APP_COUNT], size[APP_COUNT];
+    const bool shown = w->icons.mode == ICONS_IN || world_icons_leaving(w);
+    for (int i = 0; i < APP_COUNT; i++) {
+        u[i] = size[i] = 0;
+        if (shown) world_icon(w, i, &u[i], &size[i]);
+        /* the one under the finger stands a size up */
+        if (w->view == VIEW_APPS && w->sel == i) size[i] *= 1.2f;
+    }
+    for (int i = 0; i < APP_COUNT; i++) {
+        w->icons.from_u[i] = u[i];
+        w->icons.from_s[i] = size[i];
+    }
+    w->icons.mode = (uint8_t)mode;
+    w->icons.chosen = (uint8_t)chosen;
+    w->icons.at = w->now;
+}
+
 static void show(world_t *w, view_t view, float x, float y)
 {
     if (w->view == VIEW_FLAPPY) w->game.run = false;     /* leaving ends the round */
@@ -217,15 +299,30 @@ static void show(world_t *w, view_t view, float x, float y)
         ink->left_at = ink->edits;
         if (ink->px && ink->left_px) memcpy(ink->left_px, ink->px, INK_PX * INK_PX);
     }
+    const view_t was = w->view;
+    w->hop_at = 0;
+    if (view == VIEW_APPS) {
+        turn_icons(w, ICONS_IN, 0);
+    } else if (was == VIEW_APPS) {
+        const bool app = view >= VIEW_FIRST_APP && view < VIEW_FIRST_APP + APP_COUNT;
+        turn_icons(w, app ? ICONS_AWAY : ICONS_HOME, app ? (int)(view - VIEW_FIRST_APP) : 0);
+    } else {
+        w->icons.mode = ICONS_GONE;
+    }
     w->view = view;
     w->wipe_at = w->now;
     w->wipe_x = x;
     w->wipe_y = y;
     w->nbits = 0;
+    fun_clear(w);
     w->p.on = false;                   /* a finger already down does not act on the new screen */
     w->b.held = w->b.grab = false;
     w->sel = SEL_NONE;
     if (view == VIEW_APPS) w->ring_at = w->now;
+    if (was == VIEW_APPS && view == VIEW_HOME) {
+        w->wipe_at = -9;            /* home is there from the first frame, the icons going into it */
+        w->hop_at = w->now + .2;
+    }
     if (view == VIEW_FLAPPY) flappy_reset(w);
 }
 
@@ -279,8 +376,6 @@ void world_step(world_t *w, float dt)
     const float ease = fminf(1, dt * 12);
     w->tilt_x += (w->tilt_tx - w->tilt_x) * ease;
     w->tilt_y += (w->tilt_ty - w->tilt_y) * ease;
-    w->level_x += (w->level_tx - w->level_x) * ease;
-    w->level_y += (w->level_ty - w->level_y) * ease;
 
     if (w->view == VIEW_FLAPPY) {
         const int n = (int)ceilf(dt / GAME_STEP);
@@ -292,11 +387,33 @@ void world_step(world_t *w, float dt)
         return;
     }
 
+    if (w->hop_at > 0 && w->now >= w->hop_at) {
+        w->hop_at = 0;
+        if (!w->b.held && !w->b.free) {
+            w->b.vy -= 260;
+            w->b.qv += 2.5f;
+        }
+    }
+
     const int n = (int)ceilf(dt / MAX_STEP);
     for (int i = 0; i < n; i++) physics(w, dt / (float)n);
 
     brick_body_t *b = &w->b;
     const float now = (float)fmod(w->now, 3600.0 * 24);
+    if (w->dozing) {
+        /* Asleep, the screen is redrawn in turns, to send less: the Zs every second frame, and the
+           breathing, which moves the whole Brick, every fourth. At its pace that is under a pixel a
+           step, which the eye does not see. */
+        w->doze_dt += dt;
+        w->doze_beat = (uint8_t)((w->doze_beat + 1) % 4);
+        if (w->doze_beat % 2) {
+            look_t unused = { .face = FACE_BLINK };
+            fun_react(w, w->doze_dt, &unused);
+            step_bits(w, w->doze_dt);
+            w->doze_dt = 0;
+        }
+        if (w->doze_beat) return;
+    }
     brick_face_t face = FACE_REST;
     float dx = 0, dy = 0;
     float lean = clampf(-b->vx * .00025f + w->tilt_x * .12f, -.2f, .2f);
@@ -314,47 +431,54 @@ void world_step(world_t *w, float dt)
 
     if (b->held) face = FACE_WAIT;
     else if (b->free) face = hypotf(b->vx, b->vy) > 420 ? FACE_SQUEEZE : FACE_OPEN;
-    if (b->pet > .4f) {
-        face = FACE_HAPPY;
-        blink = false;
-        lean = .07f * sinf(now * 8);
-        if (rnd(w) < dt * 4 && w->nbits < MAX_BITS)
-            w->bits[w->nbits++] = (brick_bit_t){ b->x + rnd(w) * 100 - 50, b->y - 140, 0, -260, .7f, 9, 0 };
-    }
-    if (b->tk > .5f) {
-        face = FACE_SQUEEZE;
-        blink = false;
-        lean = .1f * sinf(now * 42);
-    }
-    if (w->dizzy > 0) {
-        face = FACE_DIZZY;
-        blink = false;
-        lean = .12f * sinf(now * 9);
+    look_t look = { .face = face, .blink = blink, .lean = lean };
+    if (!w->dozing) fun_react(w, dt, &look);
+    face = look.face;
+    blink = look.blink && (face == FACE_REST || face == FACE_OPEN || face == FACE_WAIT);
+    lean = look.lean;
+
+    if (world_low_battery(w) && face == FACE_REST) face = FACE_HEAVY;
+    /* the cable went in: look down at it, then be pleased. A touch or a shake comes first. */
+    const float since = (float)(w->now - w->power.react_at);
+    if (since < REACT_S && !w->p.on && !b->held && !b->free && w->dizzy <= 0 && b->pet <= .4f && b->tk <= .5f
+        && w->now - w->fun.poke_at > 1.3) {
+        if (since < .4f) {
+            face = FACE_OPEN;
+            dx = 0;
+            dy = 2;
+        } else {
+            face = FACE_HAPPY;
+            blink = false;
+        }
     }
     if (blink) face = FACE_BLINK;
 
     if (w->dozing) {
         face = FACE_BLINK;
         dx = dy = lean = 0;
-        if (rnd(w) < dt * .8f && w->nbits < MAX_BITS)
-            w->bits[w->nbits++] = (brick_bit_t){ b->x + 56, b->y - 130, 20, -330, 1.0f, 8, 5 };
+        look.squash = .045f * sinf(now * 1.6f);       /* the slow breathing */
     }
 
     const float breathe = 1 + .012f * sinf(now * 1.7f);
     w->pose.face = face;
-    w->pose.x = b->x;
-    w->pose.y = b->y;
-    w->pose.q = b->q - (breathe - 1);
+    w->pose.x = b->x + look.side;
+    w->pose.y = b->y - look.hop;
+    w->pose.turn = look.turn;
+    w->pose.blush = look.blush;
+    w->pose.shadow = fmaxf(30, 74 - look.hop * .3f);
+    w->pose.q = b->q + look.squash - (breathe - 1);
     w->pose.lean = lean;
     w->pose.dx = (int)floorf(dx + .5f);
     w->pose.dy = (int)floorf(dy + .5f);
 
-    step_bits(w, dt);
+    if (!w->dozing) step_bits(w, dt);
 }
 
 void world_touch_down(world_t *w, float x, float y, double t)
 {
+    w->power.react_at = -100;       /* a touch is answered as always */
     w->p = (brick_pointer_t){ .on = true, .x = x, .y = y, .sx = x, .sy = y, .t_down = t, .t_move = t };
+    w->link.pressed_rev = w->link.v.confirm_rev;
     w->b.grab = false;
     if (w->view == VIEW_HOME) w->b.grab = world_on_brick(w, x, y);
     else if (w->view == VIEW_APPS) ring_point(w, x, y);
@@ -396,12 +520,12 @@ void world_touch_move(world_t *w, float x, float y, double t)
     }
 }
 
-/* A swipe that did not start on the Brick: up opens the ring, sideways changes the scene. */
+/* A swipe that did not start on the Brick: up opens the ring, down the controls, sideways changes Brick. */
 static void swipe(world_t *w, float x, float y)
 {
     if (y < -60 && fabsf(y) > fabsf(x)) world_go(w, VIEW_APPS, SCREEN_C, 440);
     else if (y > 60 && fabsf(y) > fabsf(x)) world_go(w, VIEW_CONTROLS, SCREEN_C, 20);
-    else if (fabsf(x) > 70) w->scene = (scene_t)((w->scene + (x < 0 ? 1 : SCENE_COUNT - 1)) % SCENE_COUNT);
+    else if (fabsf(x) > 70) linkview_swipe(w, x < 0 ? 1 : -1);     /* linked: the other Bricks */
 }
 
 void world_touch_up(world_t *w, double t)
@@ -410,16 +534,19 @@ void world_touch_up(world_t *w, double t)
     brick_body_t *b = &w->b;
     if (!p->on) return;
     p->on = false;
+    p->t_up = t;
 
     if (w->view == VIEW_APPS) {
         const int s = ring_near(p->x, p->y);
-        w->sel = SEL_NONE;
+        /* a screen being gone to clears the choice itself, after noting which icon stood a size up */
         if (s == SEL_HOME) {
             world_go(w, VIEW_HOME, SCREEN_C, SCREEN_C);
         } else if (s >= 0) {
             float sx, sy;
             world_app_spot(s, &sx, &sy);
             world_go(w, (view_t)(VIEW_FIRST_APP + s), sx, sy);
+        } else {
+            w->sel = SEL_NONE;
         }
         return;
     }
@@ -432,6 +559,7 @@ void world_touch_up(world_t *w, double t)
     if (b->held) {
         b->held = false;
         b->free = true;
+        fun_let_go(w);
         const float k = t - p->t_move > .09 ? 0.0f : 1.0f;    /* held still before letting go: no fling */
         b->vx = clampf(p->vx * k, -1700, 1700);
         b->vy = clampf(p->vy * k, -1700, 1700);
@@ -441,11 +569,7 @@ void world_touch_up(world_t *w, double t)
         swipe(w, p->x - p->sx, p->y - p->sy);
         return;
     }
-    if (tap && b->grab) {
-        b->qv += 6;                       /* poke */
-        sound_note(260, .09f, WAVE_TRIANGLE, .3f, 0, 430);
-        b->vx += (b->x - p->x) * 3;
-    }
+    if (tap && b->grab) fun_poke(w, p->x, p->y);
 }
 
 void world_set_tilt(world_t *w, float x, float y)
@@ -458,36 +582,92 @@ void world_set_tilt(world_t *w, float x, float y)
 void world_shake(world_t *w)
 {
     /* in these, hard movement is part of using them, or would lose something */
-    if (w->view == VIEW_BALANCE || w->view == VIEW_DRAW || w->view == VIEW_FLAPPY) return;
+    if (w->view == VIEW_BALANCE || w->view == VIEW_DRAW || w->view == VIEW_FLAPPY || w->view == VIEW_SETUP
+        || w->view == VIEW_LINK)
+        return;
     world_go(w, VIEW_HOME, SCREEN_C, SCREEN_C);
-    w->dizzy = 2.4f;
-    w->b.qv += 4;
-    static const float tune[4] = { 500, 440, 380, 320 };
-    for (int i = 0; i < 4; i++) sound_note(tune[i], .1f, WAVE_TRIANGLE, .25f, i * .1f, 0);
+    w->dizzy = 2.8f;
+    fun_shaken(w);
 }
 
-void world_set_level(world_t *w, float x, float y)
+void world_set_gravity(world_t *w, float x, float y, float z, bool in_hand)
 {
-    if (!isfinite(x) || !isfinite(y)) return;
-    w->level_tx = clampf(x, -2, 2);
-    w->level_ty = clampf(y, -2, 2);
+    if (!isfinite(x) || !isfinite(y) || !isfinite(z)) return;
+    w->gravity[0] = clampf(x, -2, 2);
+    w->gravity[1] = clampf(y, -2, 2);
+    w->gravity[2] = clampf(z, -2, 2);
+    w->in_hand = in_hand;
+}
+
+/* the Brick notices the cable: a glance down, a happy moment, a few sparks and two notes */
+static void greet_cable(world_t *w)
+{
+    w->power.react_at = w->now;
+    w->power.in_at = w->now;
+    if (w->view == VIEW_HOME)
+        for (int i = 0; i < 8 && w->nbits < MAX_BITS; i++)
+            w->bits[w->nbits++] = (brick_bit_t){ SCREEN_C - 60 + rnd(w) * 120, 430, rnd(w) * 80 - 40,
+                                                 -(220 + rnd(w) * 160), .6f + rnd(w) * .3f, 7, 1 };
+    sound_note(660, .12f, WAVE_SINE, .22f, 0, 0);
+    sound_note(990, .2f, WAVE_SINE, .22f, .13f, 0);
+}
+
+bool world_low_battery(const world_t *w)
+{
+    const int percent = w->app.ctl.battery;
+    return percent >= 0 && percent <= LOW_PERCENT && !(w->power.flags & (CHARGE_CHARGING | CHARGE_FULL));
+}
+
+void world_set_charge(world_t *w, int percent, unsigned flags)
+{
+    w->app.ctl.battery = percent;
+    const unsigned was = w->power.flags;
+    w->power.flags = (uint8_t)flags;
+    if (!w->power.known) {      /* plugged in since before we looked: nothing to react to */
+        w->power.known = true;
+        w->power.full_at = -100;
+    } else {
+        if ((flags & CHARGE_CABLE) && !(was & CHARGE_CABLE)) {
+            if (w->dozing) w->power.asleep_in = w->clock;
+            else greet_cable(w);
+        }
+        if ((flags & CHARGE_FULL) && !(was & CHARGE_FULL)) {
+            w->power.full_at = w->now;
+            if (!w->dozing && w->view == VIEW_HOME) w->hop_at = w->now;     /* one happy hop */
+        }
+    }
+    if ((flags & CHARGE_CABLE) || percent > EMPTY_PERCENT + 2) w->power.warned = false;
+    else if (!w->dozing && !w->power.warned && percent >= 0 && percent <= EMPTY_PERCENT && world_low_battery(w)) {
+        w->power.warned = true;
+        sound_note(330, .22f, WAVE_TRIANGLE, .2f, 0, 247);
+    }
 }
 
 void world_doze(world_t *w)
 {
     w->resume = w->view >= VIEW_FIRST_APP && w->view < VIEW_FIRST_APP + APP_COUNT ? w->view : VIEW_HOME;
+    /* put out while a link is being made: it is not given up, and waking comes back to it */
+    if (linkview_busy(w)) {
+        w->resume = VIEW_LINK;
+        w->link.resting = true;
+    }
     if (w->view != VIEW_HOME) show(w, VIEW_HOME, SCREEN_C, SCREEN_C);
+    w->icons.mode = ICONS_GONE;
+    w->hop_at = 0;
     w->p.on = false;
     w->b.held = w->b.grab = false;
     w->dozing = true;
     w->dizzy = 0;
     w->b.pet = w->b.tk = 0;
+    fun_clear(w);
 }
 
 void world_wake(world_t *w)
 {
     if (!w->dozing) return;
     w->dozing = false;
+    w->link.resting = false;
+    fun_clear(w);       /* the Zs */
     w->blink_t = 2.0f;
     w->b.qv += 5;
     /* the sleep squares go; the timer's confetti, if it is what woke us, stays */
@@ -497,4 +677,7 @@ void world_wake(world_t *w)
     if (w->resume != VIEW_HOME) show(w, w->resume, SCREEN_C, SCREEN_C);     /* as it was left */
     w->nbits = kept;
     w->resume = VIEW_HOME;
+    /* the cable that woke us: greeted now that there is light to see it by */
+    if (w->power.asleep_in > 0 && w->clock - w->power.asleep_in < 3) greet_cable(w);
+    w->power.asleep_in = 0;
 }

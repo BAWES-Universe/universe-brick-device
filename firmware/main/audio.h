@@ -6,6 +6,8 @@
 
 #include <stdbool.h>
 
+#define SOUND_RATE 44100    /* samples per second to the speaker */
+
 /*
  * Call once, after the screen has started (the I2C bus must already be up). Returns at once. If the
  * speaker does not start, the program carries on in silence and every sound call stays harmless.

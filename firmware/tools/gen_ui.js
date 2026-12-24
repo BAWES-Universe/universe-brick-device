@@ -8,7 +8,7 @@ const mock = process.argv[2];
 if (!mock) { console.error('usage: node tools/gen_ui.js <mock index.html>'); process.exit(2); }
 const root = path.join(__dirname, '..');
 const html = fs.readFileSync(mock, 'utf8')
-  .replace('window.__t={', 'window.__art={IC,disc,setG(c){g=c}};window.__t={');
+  .replace('window.__t={', 'window.__art={IC,disc,line(x0,y0,x1,y1,w,c){g.beginPath();g.moveTo(x0,y0);g.lineTo(x1,y1);g.lineWidth=w;g.lineCap="round";g.strokeStyle=c;g.stroke()},setG(c){g=c}};window.__t={');
 
 const all = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join('');
 const nums = ' %+-.0123456789:eNo';
@@ -23,7 +23,7 @@ const fonts = [
   ['CALC', 58, 500, nums],
   ['TIME', 72, 700, nums],
 ];
-const icons = ['balance', 'draw', 'music', 'calc', 'focus', 'pet', 'flappy', 'bubbles'];   // ring order
+const icons = ['balance', 'draw', 'music', 'calc', 'focus', 'spinner', 'flappy', 'bubbles'];   // ring order
 
 (async () => {
   const browser = await chromium.launch();
@@ -90,6 +90,14 @@ const icons = ['balance', 'draw', 'music', 'calc', 'focus', 'pet', 'flappy', 'bu
       __art.setG(k); paint(k);
       return { size, d: Array.from(k.getImageData(0, 0, size, size).data) };
     };
+    // not in the mock: drawn here in the same style, a colour disc with a white shape
+    __art.IC.spinner = ['#9ccf3c', () => {
+      const arm = [0, 1, 2].map(i => -Math.PI / 2 + i * Math.PI * 2 / 3).map(a => [Math.cos(a) * 19, Math.sin(a) * 19]);
+      arm.forEach(([x, y]) => __art.line(0, 0, x, y, 9, '#fff'));
+      arm.forEach(([x, y]) => { __art.disc(x, y, 10, '#fff'); __art.disc(x, y, 4, '#9ccf3c'); });
+      __art.disc(0, 0, 7, '#fff');
+      __art.disc(0, 0, 3, '#9ccf3c');
+    }];
     const out = icons.map(id => [`ICON_${id.toUpperCase()}`, make(90, k => {
       k.translate(45, 45); k.scale(1.2, 1.2);
       __art.disc(0, 0, 37, __art.IC[id][0]);

@@ -37,7 +37,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Get LVGL (same version as the firmware)
         run: git clone --depth 1 --branch v9.5.0 https://github.com/lvgl/lvgl.git "$RUNNER_TEMP/lvgl"
+      - name: Get mbedTLS and cJSON for the linking test (same ESP-IDF version)
+        run: |
+          git clone --depth 1 --branch v5.5.5 https://github.com/espressif/esp-idf.git "$RUNNER_TEMP/esp-idf"
+          git -C "$RUNNER_TEMP/esp-idf" submodule update --init --depth 1 components/mbedtls/mbedtls components/json/cJSON
       - name: Build with memory and undefined-behaviour checks
+        env:
+          IDF_PATH: ${{ runner.temp }}/esp-idf
         run: |
           cmake -S firmware/host -B build-host -DLVGL_DIR="$RUNNER_TEMP/lvgl" -DSANITIZE=ON
           cmake --build build-host -j "$(nproc)"
@@ -45,3 +51,7 @@ jobs:
         run: |
           ./build-host/brick_test
           ./build-host/test_sound
+          ./build-host/test_music
+          ./build-host/test_net
+          ./build-host/test_strips
+          ./build-host/test_link

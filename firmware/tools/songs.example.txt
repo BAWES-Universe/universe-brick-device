@@ -1,0 +1,6 @@
+# A list for make_songs.py: one song a line, in the order the Brick plays them.
+# `folder name = title on the screen`, where the file is <folder name>/audio.mp3 under --from.
+# Copy this to songs.txt, put your own songs in it, then:
+#   python tools/make_songs.py --list tools/songs.txt --from path/to/your/songs
+first-song = First Song
+second-song = Second Song

@@ -47,6 +47,25 @@ int power_face(power_t *p, uint32_t gap_ms, float z, int up_sign)
     return -1;
 }
 
+key_event_t power_key(power_key_t *k, uint32_t gap_ms, bool down)
+{
+    if (k->deaf) return KEY_NOTHING;
+    if (down) {
+        k->held_ms = k->down ? add_ms(k->held_ms, gap_ms) : 0;
+        k->down = true;
+        if (k->held_ms >= POWER_KEY_STUCK_MS) {
+            k->deaf = true;
+            return KEY_STUCK;
+        }
+        return KEY_NOTHING;
+    }
+    const bool short_press = k->down && k->seen_up && add_ms(k->held_ms, gap_ms) < POWER_KEY_SHORT_MS;
+    k->down = false;
+    k->seen_up = true;
+    k->held_ms = 0;
+    return short_press ? KEY_SHORT : KEY_NOTHING;
+}
+
 void power_init(power_t *p)
 {
     *p = (power_t){ .bright = POWER_BRIGHT };
