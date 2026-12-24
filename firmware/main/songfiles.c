@@ -100,8 +100,15 @@ void songfiles_start(void)
     const library_t lib = pack_library(pack);
     s_player = player_init(memory, &lib, SOUND_RATE, skipped);
     sound_set_songs(lib.count, lib.title, lib.ctx, ring, RING_SAMPLES);
-    if (xTaskCreate(decode_task, "songs", TASK_STACK, NULL, TASK_PRIORITY, NULL) != pdPASS)
-        ESP_LOGE(TAG, "The decoding task did not start: the songs will be silent");
+    if (xTaskCreate(decode_task, "songs", TASK_STACK, NULL, TASK_PRIORITY, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "The decoding task did not start: the three tunes play");
+        sound_set_songs(0, NULL, NULL, NULL, 0);    /* the sound is not running yet */
+        s_player = NULL;
+        free(ring);
+        free(memory);
+        free(pack);
+        return;
+    }
     ESP_LOGI(TAG, "%d songs loaded", lib.count);
 }
 

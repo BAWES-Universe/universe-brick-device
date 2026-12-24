@@ -535,9 +535,21 @@ static void test_three_tasks(void)
     CHECK(music_track() >= 0 && music_track() < 3, "track after the race");
 }
 
+static const char *any_title(void *ctx, int i)
+{
+    (void)ctx, (void)i;
+    return "A song";
+}
+
 static void test_without_songs(void)
 {
     sound_reset();
+    /* loading is given up: the songs are taken back and the tunes are there again */
+    static int16_t unused[16];
+    sound_set_songs(2, any_title, NULL, unused, 16);
+    CHECK(music_count() == 2, "two songs");
+    sound_set_songs(0, NULL, NULL, NULL, 0);
+    CHECK(music_count() == MUSIC_TRACKS && !music_title(0) && sound_stream_room(sound_song()) < 0, "back to the tunes");
     CHECK(music_count() == MUSIC_TRACKS && !music_title(0) && !music_about(0), "tunes");
     CHECK(sound_stream_room(sound_song()) < 0 && !sound_stream_done(sound_song()), "no stream without songs");
     static int16_t out[RATE];

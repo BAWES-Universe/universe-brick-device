@@ -166,7 +166,13 @@ const char *music_about(int i)
 
 void sound_set_songs(int count, const char *(*title)(void *ctx, int i), void *ctx, int16_t *ring, uint32_t ring_len)
 {
-    if (count <= 0 || !title || !ring || ring_len < 2 || (ring_len & (ring_len - 1))) return;
+    if (!count) {                   /* back to the built-in tunes: nothing may be reading the ring */
+        s_songs = 0;
+        s_ring = NULL;
+        s_ring_len = 0;
+        return;
+    }
+    if (count < 0 || !title || !ring || ring_len < 2 || (ring_len & (ring_len - 1))) return;
     s_songs = count > 255 ? 255 : count;
     s_title = title;
     s_title_ctx = ctx;
@@ -456,8 +462,11 @@ void sound_render(int16_t *out, int frames, int rate)
     const bool tunes = playing && !s_songs;
 
     const bool ended = atomic_load_explicit(&s_ring_ended, memory_order_acquire);
-    const unsigned ring_w = atomic_load_explicit(&s_ring_w, memory_order_acquire);
+    unsigned ring_w = atomic_load_explicit(&s_ring_w, memory_order_acquire);
     unsigned ring_r = atomic_load_explicit(&s_ring_r, memory_order_relaxed);
+    /* The decoder may have taken the empty ring for a new song since its owner was read, so what is
+       in it by now is not the old one's to play or drop: leave it for the next block. */
+    if (atomic_load_explicit(&s_ring_for, memory_order_acquire) != ring_for) ring_w = ring_r;
     const bool current = s_songs && ring_for == song;
     if (current) {
         if (ring_for != s_ring_heard) {
