@@ -51,6 +51,7 @@ typedef struct {
     uint8_t version;
     uint8_t n, front;
     uint8_t more;                   /* Bricks of the link that did not fit in the message */
+    uint32_t link;                  /* which link's list this is, from its key: another's is never shown */
     struct {
         char seat[LINK_ID_ROOM];
         char name[LINK_NAME_ROOM];  /* empty: it has letters our font lacks */

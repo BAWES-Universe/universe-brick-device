@@ -993,26 +993,33 @@ static void singles(void)
     link_request(&b.l, LINKREQ_YES, 0);
     snprintf(g.names[0], sizeof g.names[0], "Another Brick");
     b.fail_keep = true;
+    const unsigned pressed = link_view(&b.l)->confirm_rev;
     run(&b, &g, 40);
     CHECK(b.l.s.stage == LINK_KEPT_ANSWERING && !g.links, "kept as it was");
     b.fail_keep = false;
     run(&b, &g, 400);
     CHECK(link_view(&b.l)->stage == LINKV_CONFIRM && !g.links, "stuck at Linking");
+    CHECK(link_view(&b.l)->confirm_rev != pressed, "the new question has the old number");
+    link_request(&b.l, LINKREQ_YES | LINKREQ_SEEN(pressed), 0);
+    CHECK(link_view(&b.l)->stage == LINKV_CONFIRM && b.l.s.stage == LINK_KEPT_NONE, "a Yes to the old words was taken");
 
     /* a wipe that fails: the old list of Bricks is written over, not left for the next account */
     link_up(&b, &g, 2, 38);
     b.fail_wipe = true;
     link_request(&b.l, LINKREQ_UNLINK, 0);
     CHECK(!b.has_b || !b.nv_b.n, "the old list stayed: %u", (unsigned)b.nv_b.n);
+    /* another link's list, left in the memory beside a new one, is not shown */
     link_up(&b, &g, 2, 39);
-    b.fail_wipe = b.fail_keep = true;
+    static link_bricks_t old_list;
+    old_list = b.nv_b;
     link_request(&b.l, LINKREQ_UNLINK, 0);
-    link_request(&b.l, LINKREQ_BEGIN, 0);
-    CHECK(b.nv_b.n == 2, "nothing could be written");
-    b.fail_keep = false;
-    gw_new(&g, 2);
-    run(&b, &g, 10);
-    CHECK(b.l.s.key_len && (!b.has_b || !b.nv_b.n), "a new identity beside the old list: %u", (unsigned)b.nv_b.n);
+    link_up(&b, &g, 2, 40);
+    boot(&b);
+    CHECK(link_view(&b.l)->n == 2, "its own list was not shown");
+    b.nv_b = old_list;
+    b.has_b = true;
+    boot(&b);
+    CHECK(link_view(&b.l)->linked && !link_view(&b.l)->n, "another link's list was shown: %d", link_view(&b.l)->n);
 
     /* the list's revision never comes round to 0, which would mean "not said" */
     link_up(&b, &g, 2, 36);

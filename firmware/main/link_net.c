@@ -367,13 +367,15 @@ void link_net_online(bool can_connect)
 
 void link_net_request(unsigned requests, unsigned front)
 {
-    static bool unlink_owed;    /* the queue had no room, and the screen has already said it is done */
-    if (unlink_owed) requests |= LINKREQ_UNLINK;
+    /* the queue had no room for an Unlink, which the screen has said is done, or for leaving the
+     * screen: both are posted again. A newer request comes after them in the order they are taken */
+    static unsigned owed;
+    requests |= owed;
     if (!requests || !s_queue) return;
     /* with no task there is no link to change: only asking for one starts it */
     if (!s_running && !((requests & LINKREQ_BEGIN) && start_task())) return;
     const ev_t e = { .type = EV_REQUEST, .requests = requests, .front = (uint8_t)front };
-    unlink_owed = !post(&e) && (requests & LINKREQ_UNLINK);
+    owed = post(&e) ? 0 : requests & (LINKREQ_UNLINK | LINKREQ_CANCEL);
 }
 
 bool link_net_view(linkview_t *out)

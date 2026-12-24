@@ -772,9 +772,13 @@ void net_start(void)
 
 void net_request(unsigned requests)
 {
-    static bool forget_owed;    /* the queue had no room, and the person has already asked to forget */
-    if (forget_owed) requests |= NETREQ_FORGET;
-    if (requests) forget_owed = !post(MSG_REQUEST, (int)requests) && (requests & NETREQ_FORGET);
+    static unsigned owed;       /* what the queue had no room for, posted again on the next call */
+    /* of Setup and Close the newest counts: an old Setup must not open again what was closed since */
+    if (requests & (NETREQ_CLOSE | NETREQ_FORGET)) owed &= ~(unsigned)NETREQ_SETUP;
+    if (requests & NETREQ_SETUP) owed &= ~(unsigned)NETREQ_CLOSE;
+    requests |= owed;
+    owed = 0;
+    if (requests && !post(MSG_REQUEST, (int)requests)) owed = requests;
 }
 
 void net_sleep(bool asleep) { atomic_store(&s_want_asleep, asleep); }

@@ -118,17 +118,18 @@ static void show_bricks(link_t *l)
     l->v.bricks_rev = next_rev(l->v.bricks_rev);
 }
 
-static void keep_bricks(link_t *l);
+/* one number for the link's key, kept with its list of Bricks: FNV */
+static uint32_t link_tag(const link_secrets_t *s)
+{
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < s->key_len && i < LINK_KEY_ROOM; i++) h = (h ^ s->key[i]) * 16777619u;
+    return h;
+}
 
 static bool keep(link_t *l)
 {
     if (l->io.keep_secrets(l->io.ctx, &l->s)) {
-        /* written over: what was to be wiped is gone, and this must stay. The list of Bricks is a
-         * record of its own, so the old one is written over too */
-        if (l->wipe_due) {
-            l->wipe_due = false;
-            keep_bricks(l);
-        }
+        l->wipe_due = false;        /* written over: what was to be wiped is gone, and this must stay */
         return true;
     }
     note(l, "could not keep the link");
@@ -373,7 +374,7 @@ static bool read_seats(link_t *l, const cJSON *o)
 {
     const cJSON *seats = cJSON_GetObjectItemCaseSensitive(o, "seats");
     if (!cJSON_IsArray(seats)) return false;
-    link_bricks_t b = { .version = LINK_KEPT_VERSION };
+    link_bricks_t b = { .version = LINK_KEPT_VERSION, .link = link_tag(&l->s) };
     int more = (int)number(o, "more", 0, 0, 255);
     const cJSON *s;
     cJSON_ArrayForEach(s, seats)
@@ -487,6 +488,7 @@ static void on_confirm(link_t *l, const cJSON *o)
     l->v.more = (uint8_t)(more > 255 ? 255 : more);
     const uint32_t shown = shown_question(&l->v);
     l->deadline = 0;
+    bool taken_back = false;
     if (l->s.stage == LINK_KEPT_ANSWERING) {
         /* cut off after Link was pressed: the same answer again, if it is still the same question,
          * read the same way */
@@ -503,10 +505,11 @@ static void on_confirm(link_t *l, const cJSON *o)
             later(l);
             return;
         }
+        taken_back = true;
     }
     const bool other = strcmp(approval, l->approval) != 0;
     memcpy(l->approval, approval, sizeof approval);
-    if (other || shown != before) l->v.confirm_rev = next_rev(l->v.confirm_rev);
+    if (other || taken_back || shown != before) l->v.confirm_rev = next_rev(l->v.confirm_rev);
     l->v.bricks_rev = next_rev(l->v.bricks_rev);
     l->phase = WATCHING;
     l->v.stage = LINKV_CONFIRM;
@@ -758,7 +761,8 @@ void link_init(link_t *l, const link_io_t *io, const char *model, const char *fi
         l->s.secret[LINK_SECRET_ROOM - 1] = l->s.next[LINK_SECRET_ROOM - 1] = 0;
         l->s.device_code[LINK_ID_ROOM - 1] = l->s.approval[LINK_TEXT_ROOM - 1] = 0;
     }
-    if (l->s.stage == LINK_KEPT_LINKED && bricks && bricks->version == LINK_KEPT_VERSION && bricks->n <= LINK_MAX_SEATS) {
+    if (l->s.stage == LINK_KEPT_LINKED && bricks && bricks->version == LINK_KEPT_VERSION && bricks->n <= LINK_MAX_SEATS
+        && bricks->link == link_tag(&l->s)) {
         l->b = *bricks;
         for (int i = 0; i < LINK_MAX_SEATS; i++) l->b.brick[i].seat[LINK_ID_ROOM - 1] = l->b.brick[i].name[LINK_NAME_ROOM - 1] = 0;
         if (l->b.front >= l->b.n) l->b.front = 0;
