@@ -63,11 +63,12 @@ static bool io_keep_front(void *ctx, const char seat[LINK_ID_ROOM])
     memcpy(nv_front, seat, LINK_ID_ROOM);
     return true;
 }
-static void io_wipe(void *ctx)
+static bool io_wipe(void *ctx)
 {
     (void)ctx;
     nv_front[0] = 0;
     has_s = has_b = false;
+    return true;
 }
 static void io_note(void *ctx, const char *words)
 {

@@ -41,7 +41,7 @@ typedef struct {
     char out[4][LINK_SENT_ROOM];    /* said, not yet heard */
     int n_out;
     int opens, closes, wipes, keeps;
-    bool fail_keep;
+    bool fail_keep, fail_wipe;
     int64_t now;
     uint32_t seed;
     char notes[64][40];
@@ -115,14 +115,16 @@ static bool io_keep_front(void *ctx, const char seat[LINK_ID_ROOM])
     return true;
 }
 
-static void io_wipe(void *ctx)
+static bool io_wipe(void *ctx)
 {
     board_t *b = ctx;
+    if (b->fail_wipe) return false;
     memset(b->nv_front, 0, sizeof b->nv_front);
     memset(&b->nv_s, 0, sizeof b->nv_s);
     memset(&b->nv_b, 0, sizeof b->nv_b);
     b->has_s = b->has_b = false;
     b->wipes++;
+    return true;
 }
 
 static void io_note(void *ctx, const char *words)
@@ -661,6 +663,40 @@ static void singles(void)
     const int before = b.front_keeps;
     run(&b, &g, 30);
     CHECK(b.front_keeps == before && !b.nv_front[0] && !b.has_b, "left behind");
+
+    /* a write or a wipe that fails is tried again until it works */
+    link_up(&b, &g, 3, 6);
+    v = link_view(&b.l);
+    b.fail_keep = true;
+    link_request(&b.l, LINKREQ_FRONT, 2);
+    g.n_bricks = 2;
+    gw_linked(&g, "bricks");
+    run(&b, &g, 40);
+    CHECK(b.nv_b.n == 3 && b.l.bricks_due, "the list was not to be written yet");
+    b.fail_keep = false;
+    run(&b, &g, 120);
+    CHECK(b.nv_b.n == 2 && !b.l.bricks_due && !strcmp(b.nv_front, b.nv_b.brick[v->front].seat), "written in the end");
+    b.fail_wipe = true;
+    link_request(&b.l, LINKREQ_UNLINK, 0);
+    run(&b, &g, 60);
+    CHECK(b.has_s && b.l.wipe_due && !v->linked, "unlinked, the wipe still to do");
+    b.fail_wipe = false;
+    run(&b, &g, 60);
+    CHECK(!b.has_s && !b.has_b && !b.nv_front[0] && !b.l.wipe_due, "wiped in the end");
+    boot(&b);
+    CHECK(!link_view(&b.l)->linked, "came back after a restart");
+
+    /* half a pairing message changes nothing */
+    board_new(&b, 21);
+    link_request(&b.l, LINKREQ_BEGIN, 0);
+    tick(&b, 100, true);
+    b.open = true;
+    link_opened(&b.l);
+    hear(&b, "{\"t\":\"challenge\",\"challenge\":\"abc\"}");
+    hear(&b, "{\"t\":\"pairing\",\"deviceCode\":\"d\",\"code\":\"123\"}");
+    tick(&b, 100, true);
+    CHECK(link_view(&b.l)->stage == LINKV_STARTING && b.has_s && !b.l.device_code[0], "half a pairing was taken: %d",
+          link_view(&b.l)->stage);
 
     /* twelve, long, foreign and missing names, strange looks, and `more` */
     link_up(&b, &g, 12, 3);

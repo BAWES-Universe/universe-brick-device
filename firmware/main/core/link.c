@@ -114,7 +114,10 @@ static void show_bricks(link_t *l)
 
 static bool keep(link_t *l)
 {
-    if (l->io.keep_secrets(l->io.ctx, &l->s)) return true;
+    if (l->io.keep_secrets(l->io.ctx, &l->s)) {
+        l->wipe_due = false;        /* written over: what was to be wiped is gone, and this must stay */
+        return true;
+    }
     note(l, "could not keep the link");
     return false;
 }
@@ -126,8 +129,21 @@ static void keep_front(link_t *l)
     if (l->b.front < l->b.n) snprintf(seat, sizeof seat, "%s", l->b.brick[l->b.front].seat);
     l->front_at = 0;
     if (!strcmp(seat, l->kept_front)) return;
-    if (l->io.keep_front(l->io.ctx, seat)) memcpy(l->kept_front, seat, sizeof seat);
-    else note(l, "could not keep the Brick in front");
+    if (l->io.keep_front(l->io.ctx, seat)) {
+        memcpy(l->kept_front, seat, sizeof seat);
+    } else {
+        l->front_at = l->now + LINK_KEEP_AGAIN_MS;
+        note(l, "could not keep the Brick in front");
+    }
+}
+
+static void keep_bricks(link_t *l)
+{
+    l->bricks_due = !l->io.keep_bricks(l->io.ctx, &l->b);
+    if (l->bricks_due) {
+        l->store_at = l->now + LINK_KEEP_AGAIN_MS;
+        note(l, "could not keep the Bricks");
+    }
 }
 
 static void hang_up(link_t *l)
@@ -151,7 +167,9 @@ static void later(link_t *l)
 
 static void forget(link_t *l)
 {
-    l->io.wipe(l->io.ctx);
+    l->wipe_due = !l->io.wipe(l->io.ctx);
+    l->bricks_due = false;
+    l->store_at = l->now + LINK_KEEP_AGAIN_MS;
     memset(&l->s, 0, sizeof l->s);
     memset(&l->b, 0, sizeof l->b);
     memset(l->v.brick, 0, sizeof l->v.brick);
@@ -358,7 +376,7 @@ static bool read_seats(link_t *l, const cJSON *o)
         if (!strcmp(b.brick[i].seat, l->b.brick[l->b.front].seat)) b.front = (uint8_t)i;
     if (memcmp(&b, &l->b, sizeof b) || l->v.n != b.n) {
         l->b = b;
-        if (!l->io.keep_bricks(l->io.ctx, &l->b)) note(l, "could not keep the Bricks");
+        keep_bricks(l);
         keep_front(l);
         show_bricks(l);
     }
@@ -589,6 +607,11 @@ void link_tick(link_t *l, int64_t now_ms, bool can_connect, bool has_address)
 {
     l->now = now_ms;
     if (l->front_at && now_ms >= l->front_at) keep_front(l);
+    if ((l->wipe_due || l->bricks_due) && now_ms >= l->store_at) {
+        l->store_at = now_ms + LINK_KEEP_AGAIN_MS;
+        if (l->wipe_due) l->wipe_due = !l->io.wipe(l->io.ctx);
+        else keep_bricks(l);
+    }
     const bool can = can_connect && has_address;
     if (can && !l->can) {       /* woken, or back on Wi-Fi: try at once */
         l->retry_at = 0;

@@ -44,6 +44,7 @@ typedef struct {
 
 #define LINK_KEPT_VERSION 1
 #define LINK_FRONT_WAIT_MS 2000     /* after the last swipe, before the Brick in front is kept */
+#define LINK_KEEP_AGAIN_MS 5000     /* a write or a wipe that failed is tried again after this */
 
 typedef struct {
     uint8_t version;
@@ -106,7 +107,7 @@ typedef struct {
     bool (*keep_bricks)(void *ctx, const link_bricks_t *b);
     /* the seat of the Brick in front, its own small value: a swipe does not rewrite the list */
     bool (*keep_front)(void *ctx, const char seat[LINK_ID_ROOM]);
-    void (*wipe)(void *ctx);
+    bool (*wipe)(void *ctx);        /* false: something kept may still be there */
     void (*note)(void *ctx, const char *words);     /* an event for the log */
     link_rng_t rng;
     void *rng_ctx;
@@ -131,6 +132,8 @@ typedef struct {
     char sent[LINK_SENT_ROOM];      /* the last thing said */
     int64_t front_at;               /* when to keep the Brick in front; 0: nothing to keep */
     char kept_front[LINK_ID_ROOM];  /* as last kept */
+    bool wipe_due, bricks_due;      /* a wipe, or keeping the list, has yet to work */
+    int64_t store_at;               /* when to try it again */
 } link_t;
 
 /* `kept`, `bricks` and `front` (a seat) as last kept, or NULL. */

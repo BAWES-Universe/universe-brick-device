@@ -206,7 +206,7 @@ static bool io_keep_front(void *ctx, const char seat[LINK_ID_ROOM])
     return keep("front", seat, LINK_ID_ROOM);
 }
 
-static void io_wipe(void *ctx)
+static bool io_wipe(void *ctx)
 {
     (void)ctx;
     nvs_handle_t h;
@@ -217,6 +217,7 @@ static void io_wipe(void *ctx)
         nvs_close(h);
     }
     if (err != ESP_OK) ESP_LOGW("link", "could not wipe, error %d", (int)err);
+    return err == ESP_OK;
 }
 
 static bool load(const char *name, void *out, size_t size)
