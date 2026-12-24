@@ -417,8 +417,12 @@ void app_main(void)
     kept_load(&world);
     /* without this memory, Draw opens but holds nothing */
     uint8_t *ink = heap_caps_calloc(INK_PX, INK_PX, MALLOC_CAP_SPIRAM);
-    uint8_t *ink_packed = heap_caps_malloc(INK_SAVED_MAX, MALLOC_CAP_SPIRAM);
+    uint8_t *ink_left = heap_caps_malloc(INK_PX * INK_PX, MALLOC_CAP_SPIRAM);
+    ink_keep_t ink_keep = { .held = heap_caps_malloc(INK_SAVED_MAX, MALLOC_CAP_SPIRAM),
+                            .spare = heap_caps_malloc(INK_SAVED_MAX, MALLOC_CAP_SPIRAM) };
+    const bool ink_can_keep = ink && ink_left && ink_keep.held && ink_keep.spare;
     world_set_ink(&world, ink);
+    if (ink_can_keep) world_set_ink_copy(&world, ink_left);
     if (ink) ink_load(&world);
     else ESP_LOGE(TAG, "Not enough memory for drawing");
     render_init(&render, fb, bg, load_scene);
@@ -442,7 +446,7 @@ void app_main(void)
     int64_t best_retry_at = 0;
     kept_t want_rest = s_kept;
     int64_t kept_changed = reported, kept_saved = reported, kept_retry_at = 0, battery_at = reported;
-    ink_keep_t ink_keep = { .taken = world.app.ink.edits };
+    ink_keep.taken = world.app.ink.edits;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         const int64_t now = esp_timer_get_time();
@@ -458,12 +462,12 @@ void app_main(void)
         kept_t kept;
         world_keep(&world, &kept);
         /* The drawing is saved on leaving it, also when dozing off leaves it, so that running flat
-           asleep loses nothing. It is packed while nothing can change it. */
-        const bool ink_fits = !ink || !ink_packed || ink_take(&ink_keep, &world.app.ink, ink_packed, INK_SAVED_MAX);
+           asleep loses nothing. It is the page as it was left, packed while nothing can change it. */
+        const bool ink_fits = !ink_can_keep || ink_take(&ink_keep, &world.app.ink, INK_SAVED_MAX);
         bsp_display_unlock();
 
         if (!ink_fits) ESP_LOGW(TAG, "The drawing is too busy to keep: the one saved before stays");
-        if (ink_write_due(&ink_keep, now)) ink_wrote(&ink_keep, ink_save(ink_packed, ink_keep.len), now);
+        if (ink_write_due(&ink_keep, now)) ink_wrote(&ink_keep, ink_save(ink_keep.held, ink_keep.len), now);
         if (now - battery_at >= 10000000) {
             battery_look();
             battery_at = now;

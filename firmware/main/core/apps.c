@@ -631,6 +631,11 @@ void world_set_ink(world_t *w, uint8_t *ink)
         }
 }
 
+void world_set_ink_copy(world_t *w, uint8_t *left)
+{
+    w->app.ink.left_px = left;
+}
+
 bool world_load_ink(world_t *w, const uint8_t *data, size_t len)
 {
     if (!w->app.ink.px || !ink_unpack(data, len, w->app.ink.px)) return false;
@@ -686,13 +691,19 @@ size_t ink_pack(const uint8_t *ink, uint8_t *out, size_t room)
     return n;
 }
 
-bool ink_take(ink_keep_t *k, const ink_t *ink, uint8_t *out, size_t room)
+bool ink_take(ink_keep_t *k, const ink_t *ink, size_t room)
 {
-    if (!ink->px || ink->left_at <= k->taken) return true;
-    k->taken = ink->edits;
-    k->len = ink_pack(ink->px, out, room);      /* a cleared page packs small and is kept too */
+    const uint8_t *page = ink->left_px ? ink->left_px : ink->px;
+    if (!page || ink->left_at <= k->taken) return true;
+    k->taken = ink->left_at;
+    const size_t n = ink_pack(page, k->spare, room);    /* a cleared page packs small and is kept too */
+    if (!n) return false;                               /* one still waiting to be written stays */
+    uint8_t *const was = k->held;
+    k->held = k->spare;
+    k->spare = was;
+    k->len = n;
     k->retry_at = 0;                            /* a new page does not wait out an old failure */
-    return k->len > 0;
+    return true;
 }
 
 bool ink_write_due(const ink_keep_t *k, int64_t now_us)

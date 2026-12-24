@@ -212,7 +212,11 @@ static void show(world_t *w, view_t view, float x, float y)
     if (w->view == VIEW_FLAPPY) w->game.run = false;     /* leaving ends the round */
     apps_leave(w, w->view);
     /* asked for here, so that a doze too short for the saving task to see is still kept */
-    if (w->view == VIEW_DRAW) w->app.ink.left_at = w->app.ink.edits;
+    ink_t *ink = &w->app.ink;
+    if (w->view == VIEW_DRAW && ink->edits != ink->left_at) {
+        ink->left_at = ink->edits;
+        if (ink->px && ink->left_px) memcpy(ink->left_px, ink->px, INK_PX * INK_PX);
+    }
     w->view = view;
     w->wipe_at = w->now;
     w->wipe_x = x;
