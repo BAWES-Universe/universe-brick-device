@@ -210,6 +210,36 @@ static void test_draw(void)
     world_go(&again, VIEW_DRAW, 0, 0);
     CHECK(!again.app.draw.any && !inked(ink, 233, 218), "the sample came back after a restart");
     CHECK(!world_load_ink(&again, packed, cleared - 1), "a cut-off page was loaded");
+
+    /* saving: what a failed write tries again is the page as it was left */
+    static uint8_t held[16000];
+    ink_keep_t k = { .taken = w.app.ink.edits };
+    world_go(&w, VIEW_HOME, 0, 0);
+    CHECK(ink_take(&k, &w.app.ink, held, sizeof held) && !ink_write_due(&k, 0), "nothing new, yet written");
+    world_go(&w, VIEW_DRAW, 0, 0);
+    world_touch_down(&w, 80, 250, w.now);
+    world_touch_up(&w, w.now + .03);
+    CHECK(ink_take(&k, &w.app.ink, held, sizeof held) && !ink_write_due(&k, 0), "taken before Draw was left");
+    world_go(&w, VIEW_HOME, 0, 0);
+    CHECK(ink_take(&k, &w.app.ink, held, sizeof held) && ink_write_due(&k, 1000), "not taken on leaving");
+    const size_t first = k.len;
+    ink_wrote(&k, false, 1000);
+    world_go(&w, VIEW_DRAW, 0, 0);
+    tap(&w, SCREEN_C - 140, 352);       /* cleared, while the failed save waits */
+    CHECK(ink_take(&k, &w.app.ink, held, sizeof held) && k.len == first, "the waiting page was replaced");
+    CHECK(!ink_write_due(&k, INK_RETRY_US) && ink_write_due(&k, 1000 + INK_RETRY_US), "retry time");
+    CHECK(ink_unpack(held, k.len, back) && inked(back, 80, 250), "the retry lost the page that was left");
+    /* leaving again takes the new page, and it does not wait out the old failure */
+    world_go(&w, VIEW_HOME, 0, 0);
+    CHECK(ink_take(&k, &w.app.ink, held, sizeof held) && ink_write_due(&k, 2000), "waited for the old retry");
+    CHECK(ink_unpack(held, k.len, back) && !inked(back, 80, 250), "the newer page was not taken");
+    ink_wrote(&k, true, 2000);
+    CHECK(!ink_write_due(&k, INT64_MAX), "written twice");
+    world_go(&w, VIEW_DRAW, 0, 0);
+    world_touch_down(&w, 80, 250, w.now);
+    world_touch_up(&w, w.now + .03);
+    world_go(&w, VIEW_HOME, 0, 0);
+    CHECK(!ink_take(&k, &w.app.ink, held, 2) && !ink_write_due(&k, INT64_MAX), "a page that does not fit");
 }
 
 static void test_bubbles_pet_controls(void)

@@ -686,6 +686,26 @@ size_t ink_pack(const uint8_t *ink, uint8_t *out, size_t room)
     return n;
 }
 
+bool ink_take(ink_keep_t *k, const ink_t *ink, uint8_t *out, size_t room)
+{
+    if (!ink->px || ink->left_at <= k->taken) return true;
+    k->taken = ink->edits;
+    k->len = ink_pack(ink->px, out, room);      /* a cleared page packs small and is kept too */
+    k->retry_at = 0;                            /* a new page does not wait out an old failure */
+    return k->len > 0;
+}
+
+bool ink_write_due(const ink_keep_t *k, int64_t now_us)
+{
+    return k->len > 0 && now_us >= k->retry_at;
+}
+
+void ink_wrote(ink_keep_t *k, bool ok, int64_t now_us)
+{
+    if (ok) k->len = 0;
+    else k->retry_at = now_us + INK_RETRY_US;
+}
+
 bool ink_unpack(const uint8_t *data, size_t len, uint8_t *ink)
 {
     int at = 0;

@@ -442,8 +442,7 @@ void app_main(void)
     int64_t best_retry_at = 0;
     kept_t want_rest = s_kept;
     int64_t kept_changed = reported, kept_saved = reported, kept_retry_at = 0, battery_at = reported;
-    uint32_t ink_saved = world.app.ink.edits;
-    int64_t ink_retry_at = 0;
+    ink_keep_t ink_keep = { .taken = world.app.ink.edits };
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         const int64_t now = esp_timer_get_time();
@@ -460,25 +459,11 @@ void app_main(void)
         world_keep(&world, &kept);
         /* The drawing is saved on leaving it, also when dozing off leaves it, so that running flat
            asleep loses nothing. It is packed while nothing can change it. */
-        size_t ink_size = 0;
-        uint32_t ink_edits = 0;
-        const bool ink_due = ink && ink_packed && world.app.ink.left_at > ink_saved && now >= ink_retry_at;
-        if (ink_due) {
-            ink_edits = world.app.ink.edits;
-            ink_size = ink_pack(ink, ink_packed, INK_SAVED_MAX);    /* a cleared page packs small and is kept too */
-        }
+        const bool ink_fits = !ink || !ink_packed || ink_take(&ink_keep, &world.app.ink, ink_packed, INK_SAVED_MAX);
         bsp_display_unlock();
 
-        if (ink_due) {
-            if (!ink_size) {
-                ESP_LOGW(TAG, "The drawing is too busy to keep: the one saved before stays");
-                ink_saved = ink_edits;
-            } else if (ink_save(ink_packed, ink_size)) {
-                ink_saved = ink_edits;
-            } else {
-                ink_retry_at = now + 10000000;
-            }
-        }
+        if (!ink_fits) ESP_LOGW(TAG, "The drawing is too busy to keep: the one saved before stays");
+        if (ink_write_due(&ink_keep, now)) ink_wrote(&ink_keep, ink_save(ink_packed, ink_keep.len), now);
         if (now - battery_at >= 10000000) {
             battery_look();
             battery_at = now;

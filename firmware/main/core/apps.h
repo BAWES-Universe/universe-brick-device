@@ -114,4 +114,20 @@ song_t song_at(int i);
 
 size_t ink_pack(const uint8_t *ink, uint8_t *out, size_t room);
 /* Returns false, leaving the ink blank, if the data is not a whole drawing. */
+/* What the saving task holds of the drawing: the page as it was when it was last asked for, until
+   it has been written. A later edit does not change what a failed write tries again. */
+typedef struct {
+    uint32_t taken;         /* ink_t.edits as of the last packing */
+    size_t len;             /* bytes still to be written, or 0 */
+    int64_t retry_at;       /* not before this, after a write that failed */
+} ink_keep_t;
+
+#define INK_RETRY_US 10000000
+
+/* Packs the page into out if Draw was left since it was last packed; call with the page held still.
+   Returns false only if it was due and is too busy to fit: the drawing saved before then stays. */
+bool ink_take(ink_keep_t *k, const ink_t *ink, uint8_t *out, size_t room);
+bool ink_write_due(const ink_keep_t *k, int64_t now_us);
+void ink_wrote(ink_keep_t *k, bool ok, int64_t now_us);
+
 bool ink_unpack(const uint8_t *data, size_t len, uint8_t *ink);
