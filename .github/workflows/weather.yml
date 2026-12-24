@@ -49,6 +49,8 @@ jobs:
   # GitHub switches timed workflows off in a public repository with no activity for 60 days. This runs
   # whether or not the sheet was made.
   stay-on:
+    # default branch only: the heartbeat branch is never started from another one
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
