@@ -115,7 +115,9 @@ static void saved_load(void)
     if (nvs_open(NAMESPACE, NVS_READONLY, &h) != ESP_OK) return;
     size_t a = sizeof s_saved.ssid, b = sizeof s_saved.pass, c = sizeof s_saved.zone;
     if (nvs_get_str(h, "ssid", s_saved.ssid, &a) != ESP_OK) s_saved.ssid[0] = 0;
-    if (nvs_get_str(h, "pass", s_saved.pass, &b) != ESP_OK) s_saved.pass[0] = 0;
+    /* a name whose password did not read is not a saved network: an empty password would join an open
+     * one of the same name. A network that is open was saved with an empty password, and reads */
+    if (nvs_get_str(h, "pass", s_saved.pass, &b) != ESP_OK) s_saved.ssid[0] = s_saved.pass[0] = 0;
     if (nvs_get_str(h, "zone", s_saved.zone, &c) != ESP_OK) s_saved.zone[0] = 0;
     if (nvs_get_i16(h, "off", &s_saved.offset_min) != ESP_OK) s_saved.offset_min = 0;
     nvs_close(h);
