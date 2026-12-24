@@ -222,9 +222,11 @@ static void frame(lv_timer_t *timer)
     /* a short press of the power button: off if it is on, on if it is off or on its way off */
     bool key_off = false, key_on = false;
     s->quiet_ms = s->quiet_ms > gap ? s->quiet_ms - gap : 0;
+    /* what the press was for is settled as the button goes down: something else may wake it first */
+    if (in.power_button && !s->key.down) s->key_dark = s->power.state == POWER_FADING || s->power.state == POWER_ASLEEP;
     switch (power_key(&s->key, gap, in.power_button)) {
     case KEY_SHORT:
-        key_off = s->power.state == POWER_AWAKE || s->power.state == POWER_DIMMED;
+        key_off = !s->key_dark && (s->power.state == POWER_AWAKE || s->power.state == POWER_DIMMED);
         key_on = s->power.state == POWER_FADING || s->power.state == POWER_ASLEEP;
         break;
     case KEY_STUCK:

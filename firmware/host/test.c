@@ -1267,6 +1267,18 @@ static void test_power_button(void)
     pc_run(600);
     check_woke("power button again");
 
+    /* pressed while asleep, and moved awake before it is let go: it stays awake */
+    press_power(100);
+    pc_run(3000);
+    CHECK(ps.power.state == POWER_ASLEEP, "no sleep before the held press");
+    board.in.power_button = true;
+    pc_run(100);
+    board.in.moved = true;
+    pc_run(300);
+    board.in.power_button = false;
+    pc_run(600);
+    check_woke("moved while the button was still down");
+
     /* BOOT and a new touch wake it inside the quiet 2 s */
     press_power(100);
     pc_run(800);

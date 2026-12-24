@@ -541,7 +541,8 @@ static void forget(void)
     if (s_started) leave();
     radio_off();
     s_retry_at = s_lost_at = 0;
-    say(s_unsaved ? "forgotten for now: erasing it is tried again" : "forgotten");
+    if (s_unsaved) say("forgotten for now: erasing it is tried again");
+    else say("forgotten");
 }
 
 static void sleep_radio(bool asleep)

@@ -89,6 +89,7 @@ typedef struct {
     uint32_t finger_still_ms;
     bool touch_swallowed;           /* this finger only woke it */
     bool button_swallowed;          /* this press only woke it */
+    bool key_dark;                  /* the power button went down with the screen off or going off */
     uint32_t nudge_ms;
     int nudge;                      /* which of four places the picture sits in */
     frame_cost_t cost;              /* of the last frame that was drawn */
