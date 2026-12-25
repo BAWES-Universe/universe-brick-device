@@ -198,9 +198,14 @@ cmake -S host -B build-host && cmake --build build-host -j
 | `firmware/main/core/` | The Brick and its apps: movement, tilt and shake, sleep, drawing, sound, Wi-Fi setup, clock, linking |
 | `firmware/main/` | The screen and board code |
 | `firmware/host/` | The PC tests and picture maker |
-| `firmware/tools/` | The song packer, the scripts that made the art, icons, text and time zones, and the font |
+| `firmware/tools/` | The song packer, the scripts that made the art, icons, text and time zones, the font, and the city list for the weather |
+| `firmware/weather/` | The hourly job that makes the [weather sheet](firmware/weather/README.md) |
 
 Changes come in as pull requests to `main`. CI builds the firmware and runs the tests on each one, and keeps the built image (`brick-merged.bin`) with the run.
+
+## Weather sheet
+
+Every hour a job in this repository makes one small file with the weather of 456 cities, for Bricks to read. The firmware here does not read it yet. Weather data from [MET Norway](https://api.met.no), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Related
 

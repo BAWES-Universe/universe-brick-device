@@ -1,0 +1,94 @@
+# Makes the weather sheet every hour: firmware/weather/README.md. Needs Settings > Pages > Source
+# set to "GitHub Actions". The sheet is then at https://<owner>.github.io/<repo>/weather.txt.
+# This is the repository's whole Pages site: nothing else may be published to it without that file.
+name: weather sheet
+on:
+  schedule:
+    - cron: "17 * * * *"    # not on the hour, as MET Norway asks
+  workflow_dispatch:
+# Each job has only what it needs: the one that reads from outside can change nothing here.
+permissions: {}
+concurrency:
+  group: weather-sheet
+  cancel-in-progress: false
+jobs:
+  sheet:
+    # one branch only: a run elsewhere would not see the record of what was asked, and ask again
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache/restore@v5
+        with:
+          path: state.json
+          key: weather-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: weather-state-
+      - run: python3 firmware/weather/make_sheet.py
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: state.json
+          key: weather-state-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: public
+  publish:
+    needs: sheet
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/deploy-pages@v5
+  # GitHub switches timed workflows off in a public repository with no activity for 60 days. This runs
+  # whether or not the sheet was made.
+  stay-on:
+    # default branch only: the heartbeat branch is never started from another one
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write           # the heartbeat branch, below
+      actions: write            # keeping this workflow switched on
+    steps:
+      - uses: actions/checkout@v6
+      - name: stay switched on
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/weather.yml"
+          # switched off by a person while this ran: it stays off
+          state=$(gh api "$workflow" --jq .state)    # if this fails, so does the step: nothing is enabled
+          if [ "$state" != disabled_manually ]; then
+            gh api -X PUT "$workflow/enable"
+          fi
+      # A commit a month, on a branch of its own: main may only be changed by a pull request.
+      - name: heartbeat
+        if: always()
+        continue-on-error: true
+        run: |
+          branch=weather-heartbeat
+          git fetch -q --depth=1 origin "+$branch:refs/remotes/origin/$branch" || true
+          last=$(git log -1 --format=%ct)
+          from=HEAD
+          if git rev-parse -q --verify "origin/$branch" > /dev/null; then
+            from="origin/$branch"
+            beat=$(git log -1 --format=%ct "$from")
+            if [ "$beat" -gt "$last" ]; then last=$beat; fi
+          fi
+          if [ $(( $(date +%s) - last )) -gt $(( 30 * 86400 )) ]; then
+            git switch -q -C "$branch" "$from"
+            mkdir -p firmware/weather
+            date -u +%F > firmware/weather/alive.txt
+            git add firmware/weather/alive.txt
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -q -m "weather: still running"
+            git push -q origin "$branch"
+          fi

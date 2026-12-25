@@ -9,3 +9,4 @@ sdkconfig.old
 *.bin
 !firmware/main/assets/*.bin
 backup/
+__pycache__/
