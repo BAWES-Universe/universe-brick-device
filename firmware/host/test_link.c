@@ -722,6 +722,44 @@ static void singles(void)
     boot(&b);
     CHECK(!link_view(&b.l)->linked, "came back after a restart");
 
+    /* "unlinked" is said only when a restart could not bring the link back */
+    link_up(&b, &g, 3, 23);
+    v = link_view(&b.l);
+    uint16_t gone = v->gone_rev;
+    link_request(&b.l, LINKREQ_UNLINK, 0);
+    CHECK(v->gone_rev != gone && !v->linked, "wiped at once, and not said");
+    link_up(&b, &g, 3, 24);
+    v = link_view(&b.l);
+    gone = v->gone_rev;
+    b.fail_wipe = true;
+    link_request(&b.l, LINKREQ_UNLINK, 0);
+    CHECK(v->gone_rev != gone, "written over is saved: the old link cannot be read");
+    b.fail_wipe = false;
+    link_up(&b, &g, 3, 25);
+    v = link_view(&b.l);
+    gone = v->gone_rev;
+    b.fail_wipe = b.fail_keep = true;
+    link_request(&b.l, LINKREQ_UNLINK, 0);
+    run(&b, &g, 120);
+    CHECK(v->gone_rev == gone && !v->linked && b.has_s && b.nv_s.stage == LINK_KEPT_LINKED,
+          "said to be unlinked while the old link is still kept");
+    boot(&b);                                   /* the reason it must not be said */
+    CHECK(link_view(&b.l)->linked, "the old record was there to be read");
+    v = link_view(&b.l);
+    gone = v->gone_rev;
+    link_request(&b.l, LINKREQ_UNLINK, 0);
+    run(&b, &g, 60);
+    CHECK(v->gone_rev == gone, "still nothing saved");
+    b.fail_keep = false;                        /* writing works again, wiping not yet */
+    run(&b, &g, 120);
+    CHECK(v->gone_rev == (uint16_t)(gone + 1) && b.l.wipe_due && b.nv_s.stage == LINK_KEPT_NONE,
+          "not written over once it could be");
+    b.fail_wipe = false;
+    run(&b, &g, 120);
+    CHECK(v->gone_rev == (uint16_t)(gone + 1) && !b.has_s && !b.l.wipe_due, "said twice, or not wiped");
+    boot(&b);
+    CHECK(!link_view(&b.l)->linked, "came back after a restart");
+
     /* half a pairing message changes nothing */
     board_new(&b, 21);
     link_request(&b.l, LINKREQ_BEGIN, 0);

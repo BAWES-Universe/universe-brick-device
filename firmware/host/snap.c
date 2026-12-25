@@ -57,6 +57,19 @@ static void pose(const char *name, world_t w)
     save(name, &w);
 }
 
+/* after the second press: while the unlink is being saved, and once it is */
+static void link_gone(void)
+{
+    static const char *const name[] = { "65_unlinking", "66_unlinked" };
+    for (int saved = 0; saved < 2; saved++) {
+        world_t w = at(SCENE_SUNSET, 1.0);
+        w.view = VIEW_LINK;
+        w.link.page = LINKPAGE_GONE;
+        w.link.v.gone_rev = (uint16_t)saved;
+        pose(name[saved], w);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
@@ -260,6 +273,7 @@ int main(int argc, char **argv)
     world_step(&w, 1.0f / 30);        /* the bars move with the world, a few dozen times a second */
     save("23_music_playing", &w);
     music_pause();
+    link_gone();
     save("24_music_paused", &w);
 
     w = at(SCENE_SUNSET, 1.0);
@@ -305,5 +319,6 @@ int main(int argc, char **argv)
     music_play(1);
     pose("31_home_timer_and_music", w);
     music_pause();
+    link_gone();
     return 0;
 }

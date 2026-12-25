@@ -130,6 +130,7 @@ static bool keep(link_t *l)
 {
     if (l->io.keep_secrets(l->io.ctx, &l->s)) {
         l->wipe_due = false;        /* written over: what was to be wiped is gone, and this must stay */
+        l->old_kept = false;
         return true;
     }
     note(l, "could not keep the link");
@@ -189,9 +190,10 @@ static void forget(link_t *l)
     memset(l->v.brick, 0, sizeof l->v.brick);
     l->s.version = LINK_KEPT_VERSION;
     l->b.version = LINK_KEPT_VERSION;
+    l->old_kept = false;
     /* a wipe that failed: an empty record over the old one, so that a restart cannot bring it back */
     if (l->wipe_due) {
-        l->io.keep_secrets(l->io.ctx, &l->s);
+        l->old_kept = !l->io.keep_secrets(l->io.ctx, &l->s);
         l->io.keep_bricks(l->io.ctx, &l->b);
     }
     l->public_key[0] = 0;
@@ -204,6 +206,15 @@ static void forget(link_t *l)
     l->v.code[0] = l->v.url[0] = l->v.owner[0] = 0;
     l->v.stage = LINKV_NONE;
     show_bricks(l);
+}
+
+/* An unlink asked for on the screen is said to be done only once a restart could not undo it. */
+static void say_gone(link_t *l)
+{
+    if (!l->unlinking || l->old_kept) return;
+    l->unlinking = false;
+    l->v.gone_rev++;
+    note(l, "unlinked here");
 }
 
 /* the gateway or the person said no */
@@ -649,9 +660,16 @@ void link_tick(link_t *l, int64_t now_ms, bool can_connect, bool has_address)
     if (l->front_at && now_ms >= l->front_at) keep_front(l);
     if ((l->wipe_due || l->bricks_due) && now_ms >= l->store_at) {
         l->store_at = now_ms + LINK_KEEP_AGAIN_MS;
-        if (l->wipe_due) l->wipe_due = !l->io.wipe(l->io.ctx);
-        else keep_bricks(l);
+        if (l->wipe_due) {
+            l->wipe_due = !l->io.wipe(l->io.ctx);
+            if (!l->wipe_due) l->old_kept = false;
+            /* still not wiped, and the empty record has yet to go over the old one */
+            else if (l->old_kept && l->s.stage == LINK_KEPT_NONE) l->old_kept = !l->io.keep_secrets(l->io.ctx, &l->s);
+        } else {
+            keep_bricks(l);
+        }
     }
+    say_gone(l);
     const bool can = can_connect && has_address;
     if (can && !l->can) {       /* woken, or back on Wi-Fi: try at once */
         l->retry_at = 0;
@@ -691,7 +709,9 @@ void link_request(link_t *l, unsigned requests, unsigned front)
     if (requests & LINKREQ_UNLINK) {
         hang_up(l);
         forget(l);
-        note(l, "unlinked here");
+        l->unlinking = true;
+        if (l->old_kept) note(l, "unlinking: not saved yet");
+        say_gone(l);
     }
     const unsigned seen = requests >> 8;   /* 0: not said */
     if ((requests & LINKREQ_FRONT) && seen && seen != l->v.bricks_rev) {
