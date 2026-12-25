@@ -151,7 +151,8 @@ void link_build(render_t *r, const world_t *w)
         button(r, SCREEN_C + 78, 144, 0xD92C3C, "Unlink", 0xFFFFFF);
         return;
     case LINKPAGE_GONE:
-        title(r, "Unlinked", 100);
+        /* not "Unlinked" until the board has saved it: until then a restart could undo it */
+        title(r, v->gone_rev != w->link.gone_rev ? "Unlinked" : "Unlinking...", 100);
         brick(r, w, SCREEN_C, 270, 4.5f, FACE_REST, w->color);
         note(r, "Disconnect it on your", 320);
         note(r, "phone too", 350);
