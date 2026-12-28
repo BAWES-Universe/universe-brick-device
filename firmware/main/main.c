@@ -157,7 +157,7 @@ static void motion_task(void *arg)
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Motion sensor did not start (%s): no tilt or shake", esp_err_to_name(err));
-        vTaskDelete(NULL);
+        vTaskSuspend(NULL);     /* not deleted: the screen still notifies this handle as it lights */
         return;
     }
     motion_init(&motion);
@@ -171,15 +171,18 @@ static void motion_task(void *arg)
     bool slept = false;
     /* while the chip may sleep, the sensor keeps its own readings and they are fetched in batches */
     bool batching = false, no_batch = false;
+    bool unrestored = false;    /* the sensor did not take its usual way of reading back */
     int order = -1, empty = 0, unsure = 0;
     for (;;) {
         const bool want = !no_batch && s_asleep && sleeper_sleepy();
         if (want != batching) {
             if (want && imu_batch_start(&imu)) {
                 batching = true;
+                unrestored = false;
                 last = esp_timer_get_time();
             } else {
-                if (!imu_batch_stop(&imu)) ESP_LOGW(TAG, "Motion sensor did not take its usual rate back");
+                unrestored = !imu_batch_stop(&imu);
+                if (unrestored) ESP_LOGW(TAG, "Motion sensor did not take its usual rate back");
                 if (want) {
                     no_batch = true;
                     ESP_LOGW(TAG, "Motion batches did not start: read one at a time");
@@ -224,7 +227,8 @@ static void motion_task(void *arg)
                                                : s_put_off && sleeper_sleepy() ? MOTION_READ_OFF_MS
                                                : MOTION_READ_ASLEEP_MS));
         float x, y, z;
-        if (qmi8658_read_accel(&imu, &x, &y, &z) != ESP_OK) {
+        if (unrestored) unrestored = !imu_batch_stop(&imu);
+        if (unrestored || qmi8658_read_accel(&imu, &x, &y, &z) != ESP_OK) {
             if (++failures == 100) motion_lost();
             if (failures >= 100) vTaskDelay(pdMS_TO_TICKS(500));
             continue;

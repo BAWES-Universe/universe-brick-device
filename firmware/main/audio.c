@@ -138,7 +138,7 @@ static void audio_task(void *arg)
     mics_rest();
     esp_codec_dev_handle_t dev = speaker_start();
     if (!dev) {
-        vTaskDelete(NULL);
+        vTaskSuspend(NULL);     /* stays: tell() still has its handle */
         return;
     }
     s_ready = true;
@@ -217,7 +217,7 @@ static void audio_task(void *arg)
     ESP_LOGE(TAG, "Speaker stopped taking sound");
     amp(false);
     s_ready = false;        /* last: from here on nothing takes from the mixer */
-    vTaskDelete(NULL);
+    vTaskSuspend(NULL);     /* not deleted: tell() still has its handle */
 }
 
 void audio_start(void)

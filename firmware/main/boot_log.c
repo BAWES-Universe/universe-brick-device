@@ -156,7 +156,7 @@ void boot_log_battery(const drain_in_t *in)
 {
     if (!s_drain) return;
     const bool added = drain_step(s_drain, &s_run, in);
-    if (added && s_rates && s_run.rate != DRAIN_NO_RATE)
+    if (added && s_rates)
         drain_rate_add(s_rates, s_drain->line[s_drain->n - 1].at, s_run.rate);
     /* On the cable there may be no new line for hours: what was not kept is tried again without one */
     if (!drain_due(&s_run, added, in->gap_ms)) return;
@@ -198,7 +198,7 @@ void boot_log_say(void)
     }
     if (!s_drain) return;
     for (int i = 0; i < s_drain->n; i++) {
-        drain_words(&s_drain->line[i], drain_rate_of(s_rates, s_drain->line[i].at), line, sizeof line);
+        drain_words(&s_drain->line[i], drain_rate_of(s_rates, s_drain, i), line, sizeof line);
         ESP_LOGI("battery", "%s", line);
     }
     if (drain_summary(s_drain, line, sizeof line)) ESP_LOGI("battery", "%s", line);

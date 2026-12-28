@@ -203,6 +203,9 @@ static void batches(void)
     CHECK(batch_order(bytes, (batch_raw_t){ 3000, 3000, 0 }) == -1);       /* neither is it */
     const uint8_t same[] = { 5, 5, 5, 5, 5, 5 };                            /* both ways alike */
     CHECK(batch_order(same, (batch_raw_t){ 1285, 1285, 1285 }) == -1);
+    const uint8_t either[] = { 0, 0, 0, 0, 15, 16 };    /* z is 4111 one way, 3856 the other */
+    CHECK(batch_order(either, (batch_raw_t){ 0, 0, 3900 }) == -1);         /* both close: not told */
+    CHECK(batch_order(either, (batch_raw_t){ 0, 0, 4700 }) == 0);
 
     CHECK(batch_spacing(192000, 6) == 0.032f);
     CHECK(batch_spacing(204000, 6) == 0.034f);          /* the sensor's clock runs a little slow */
@@ -227,13 +230,13 @@ static void rates(void)
         const drain_in_t in = { .gap_ms = 1000, .slept_ms = 950, .wakes = 5, .sleepy = true, .percent = 80,
                                 .at = ++at, .time_known = true };
         if (!drain_step(&d, &run_, &in)) continue;
-        if (run_.rate != DRAIN_NO_RATE) drain_rate_add(&r, d.line[d.n - 1].at, run_.rate);
+        drain_rate_add(&r, d.line[d.n - 1].at, run_.rate);      /* "none" is noted too */
     }
-    CHECK(d.n == 2 && r.n == 1);        /* the first line has nothing behind it */
-    CHECK(drain_rate_of(&r, d.line[1].at) == 50);
-    CHECK(drain_rate_of(&r, d.line[0].at) == DRAIN_NO_RATE);
-    CHECK(drain_rate_of(NULL, d.line[1].at) == DRAIN_NO_RATE);
-    drain_words(&d.line[1], drain_rate_of(&r, d.line[1].at), line, sizeof line);
+    CHECK(d.n == 2 && r.n == 2);        /* the first line has nothing behind it */
+    CHECK(drain_rate_of(&r, &d, 1) == 50);
+    CHECK(drain_rate_of(&r, &d, 0) == DRAIN_NO_RATE);
+    CHECK(drain_rate_of(NULL, &d, 1) == DRAIN_NO_RATE);
+    drain_words(&d.line[1], drain_rate_of(&r, &d, 1), line, sizeof line);
     CHECK(strstr(line, "chip asleep 95%, 5.0 wakes a second") != NULL);
     drain_words(&d.line[0], DRAIN_NO_RATE, line, sizeof line);
     CHECK(strstr(line, "wakes") == NULL);
@@ -250,14 +253,40 @@ static void rates(void)
         drain_rates_open(&since, 0);
         drain_rate_add(&since, at + 7, 62);
         drain_rates_append(&kept, &since);
-        CHECK(kept.n == r.n + 1 && drain_rate_of(&kept, at + 7) == 62 && drain_rate_of(&kept, d.line[1].at) == 50);
+        static drain_t both;
+        both = d;
+        both.line[both.n++] = (drain_line_t){ .at = at + 7 };
+        CHECK(kept.n == r.n + 1 && drain_rate_of(&kept, &both, both.n - 1) == 62 && drain_rate_of(&kept, &both, 1) == 50);
     }
 
-    CHECK(drain_rates_open(&r, drain_rates_len(&r)) && r.n == 1);
+    {   /* lines can share a time: each keeps its own figure, or its lack of one */
+        static drain_t two;
+        static drain_rates_t their;
+        drain_open(&two, 0);
+        drain_rates_open(&their, 0);
+        two.n = 3;
+        two.line[0] = two.line[1] = two.line[2] = (drain_line_t){ .at = 9 };
+        drain_rate_add(&their, 9, 30);
+        drain_rate_add(&their, 9, DRAIN_NO_RATE);
+        drain_rate_add(&their, 9, 70);
+        CHECK(drain_rate_of(&their, &two, 0) == 30 && drain_rate_of(&their, &two, 1) == DRAIN_NO_RATE);
+        CHECK(drain_rate_of(&their, &two, 2) == 70);
+        their.n = 1;        /* an older line from before rates were noted gets none, not a newer one's */
+        two.n = 2;
+        CHECK(drain_rate_of(&their, &two, 1) == 30 && drain_rate_of(&their, &two, 0) == DRAIN_NO_RATE);
+    }
+
+    CHECK(drain_rates_open(&r, drain_rates_len(&r)) && r.n == 2);
     CHECK(!drain_rates_open(&r, drain_rates_len(&r) - 1) && r.n == 0);
     for (int i = 0; i < DRAIN_MOST + 3; i++) drain_rate_add(&r, (uint32_t)i, (uint16_t)i);
     CHECK(r.n == DRAIN_MOST && drain_rates_len(&r) == sizeof r);
-    CHECK(drain_rate_of(&r, 2) == DRAIN_NO_RATE && drain_rate_of(&r, 3) == 3 && drain_rate_of(&r, DRAIN_MOST + 2) == DRAIN_MOST + 2);
+    static drain_t old;
+    old.n = 3;
+    old.line[0] = (drain_line_t){ .at = 2 };
+    old.line[1] = (drain_line_t){ .at = 3 };
+    old.line[2] = (drain_line_t){ .at = DRAIN_MOST + 2 };
+    CHECK(drain_rate_of(&r, &old, 0) == DRAIN_NO_RATE && drain_rate_of(&r, &old, 1) == 3);
+    CHECK(drain_rate_of(&r, &old, 2) == DRAIN_MOST + 2);
 }
 
 int main(void)

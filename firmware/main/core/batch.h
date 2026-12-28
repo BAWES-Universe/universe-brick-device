@@ -20,7 +20,7 @@ typedef struct {
 int batch_parse(const uint8_t *bytes, size_t len, int swapped, batch_raw_t *out, int most);
 /*
  * Which way round the sensor sends the bytes, told by holding the newest reading against one read
- * from its ordinary registers: 0 or 1 as batch_parse takes it, or -1 if neither is close.
+ * from its ordinary registers: 0 or 1 as batch_parse takes it, or -1 unless exactly one of them is close.
  */
 int batch_order(const uint8_t *newest, batch_raw_t now);
 /* The time between two readings of a batch of n that took elapsed_us to gather. */

@@ -38,10 +38,13 @@ void drain_rates_append(drain_rates_t *kept, const drain_rates_t *since)
     for (int i = 0; i < since->n; i++) drain_rate_add(kept, since->line[i].at, since->line[i].tenths);
 }
 
-uint16_t drain_rate_of(const drain_rates_t *r, uint32_t at)
+uint16_t drain_rate_of(const drain_rates_t *r, const drain_t *d, int i)
 {
-    for (int i = r ? (int)r->n - 1 : -1; i >= 0; i--)
-        if (r->line[i].at == at) return r->line[i].tenths;
+    const uint32_t at = d->line[i].at;
+    int later = 0;
+    for (int j = i + 1; j < d->n; j++) later += d->line[j].at == at;
+    for (int k = r ? (int)r->n - 1 : -1; k >= 0; k--)
+        if (r->line[k].at == at && !later--) return r->line[k].tenths;
     return DRAIN_NO_RATE;
 }
 

@@ -23,9 +23,9 @@ int batch_order(const uint8_t *newest, batch_raw_t now)
         batch_parse(newest, BATCH_BYTES, swapped, &r, 1);
         off[swapped] = abs(r.x - now.x) + abs(r.y - now.y) + abs(r.z - now.z);
     }
-    if (off[0] == off[1]) return -1;
-    const int best = off[1] < off[0];
-    return off[best] < BATCH_NEAR ? best : -1;
+    /* both close, or neither: this reading does not tell, so the next one is asked */
+    const int near0 = off[0] < BATCH_NEAR, near1 = off[1] < BATCH_NEAR;
+    return near0 == near1 ? -1 : near1;
 }
 
 float batch_spacing(uint32_t elapsed_us, int n)
