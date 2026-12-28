@@ -53,6 +53,7 @@ typedef struct {
     char zone[41];                  /* the phone's time zone name, may be empty */
     int16_t offset_min;             /* and its offset now, minutes east of UTC */
     uint16_t city;                  /* chosen on the page (city.h), 0: the one that goes with the zone */
+    uint32_t who;                   /* the page's own number, told back with the status; 0: not said */
 } wifi_creds_t;
 
 typedef struct {
@@ -69,6 +70,7 @@ typedef struct {
     uint32_t back_ms;               /* not 0: this long until it is tried after a failed one */
     bool retried;                   /* it has been tried once since setup opened */
     uint8_t tries, reason;          /* of the trial; reason is the radio's last */
+    uint32_t who;                   /* whose try it is: the trial's wifi_creds_t.who, kept when that is wiped */
     char name[SETUP_NAME_ROOM], pass[SETUP_PASS_ROOM];
     wifi_creds_t trial;
 } setup_t;

@@ -427,7 +427,7 @@ void living_paint(const living_t *s, uint16_t *dst, int y0, int y1)
             } else if (!wet(s) || snow) {
                 disc_row(line, y, ax, ay, 29, 0xf3ecd2, 1);
                 if (s->crescent) {
-                    disc_row(line, y, ax + 13, ay - 7, 26, deep_sky(mix(k[0], k[1], cy / 200), cy), 1);
+                    disc_row(line, y, ax + 13, ay - 7, 26, sky, 1);      /* the bite is sky again */
                 } else {
                     disc_row(line, y, ax - 9, ay - 6, 6, 0xddd3b4, 1);
                     disc_row(line, y, ax + 9, ay + 8, 4.5f, 0xddd3b4, 1);

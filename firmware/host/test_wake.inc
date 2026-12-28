@@ -196,8 +196,23 @@ static int carried(wake_track_t at, bool cloth, uint32_t *lit_ms)
     return board.wakes - before;
 }
 
+/* a turn made while the sensor did not answer is not a lift, however long after it the Brick comes to rest */
+static int lifted_after(float gap_s)
+{
+    static wake_t k;
+    wake_init(&k);
+    const v3_t was = held(80), is = held(30);
+    for (int i = 0; i < 200; i++) wake_feed(&k, was.x, was.y, was.z, .01f);
+    int lift = wake_feed(&k, is.x, is.y, is.z, gap_s);
+    for (int i = 0; i < 100 && !lift; i++) lift = wake_feed(&k, is.x, is.y, is.z, .01f);
+    return lift;
+}
+
 static void test_wake_tracks(void)
 {
+    CHECK(lifted_after(.01f) == 1, "no lift with no reading missed");
+    CHECK(lifted_after(3) == 0, "a lift told three seconds late");
+
     static const struct { const char *name; wake_track_t at; } track[] = {
         { "walking, trouser pocket", pocket_walk }, { "walking, bag", bag_walk }, { "stairs", pocket_stairs },
         { "sitting down", sits_down }, { "driving", driving },

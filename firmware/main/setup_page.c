@@ -4,6 +4,8 @@
  */
 #include "setup_page.h"
 
+#include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 
@@ -11,6 +13,7 @@
 #include "esp_http_server.h"
 #include "lwip/inet.h"
 
+#include "city.h"
 #include "portal.h"
 #include "setup_page_data.h"
 
@@ -88,7 +91,7 @@ static esp_err_t cities(httpd_req_t *req)
     if (!out) return httpd_resp_send_500(req);
     char zone[sizeof((wifi_creds_t *)0)->zone];
     portal_query_zone(req->uri, zone, sizeof zone);
-    const esp_err_t err = portal_cities_json(s_host.city(zone), out, ROOM) ? send_json(req, out) : httpd_resp_send_500(req);
+    const esp_err_t err = portal_cities_json(s_host.city(zone), city_of_zone(zone), out, ROOM) ? send_json(req, out) : httpd_resp_send_500(req);
     free(out);
     return err;
 }
@@ -137,15 +140,18 @@ static esp_err_t answer(httpd_req_t *req)
     case ROUTE_CITIES: return cities(req);
     case ROUTE_STATUS: {
         int stage = 0, fail = 0, saved = 0;
-        s_host.status(&stage, &fail, &saved);
-        char json[80] = "{\"stage\":\"";
+        uint32_t who = 0;
+        s_host.status(&stage, &fail, &saved, &who);
+        char json[128] = "{\"stage\":\"";
         strlcat(json, setup_stage_name(stage), sizeof json);
         strlcat(json, "\",\"fail\":\"", sizeof json);
         strlcat(json, setup_fail_name(fail), sizeof json);
         /* whether a network that worked is kept: empty until that is known */
         strlcat(json, "\",\"saved\":\"", sizeof json);
         strlcat(json, saved > 0 ? "yes" : saved < 0 ? "no" : "", sizeof json);
-        strlcat(json, "\"}", sizeof json);
+        /* whose try this is about: a page names a network and a city only for its own */
+        const size_t at = strlen(json);
+        snprintf(json + at, sizeof json - at, "\",\"by\":\"%" PRIu32 "\"}", who);
         return send_json(req, json);
     }
     case ROUTE_CONNECT: return connect_to(req);

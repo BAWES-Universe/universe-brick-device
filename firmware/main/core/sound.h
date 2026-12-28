@@ -65,6 +65,7 @@ void  sound_say_write(const int16_t *s, int n);
 void  sound_say_end(void);                  /* that was all of it */
 void  sound_say_stop(void);                 /* cut it short, without a click */
 bool  sound_say_active(void);               /* from begin until the last of it has been played or cut */
+void  sound_say_drop(void);                 /* forget it: only when nothing renders any more */
 unsigned sound_say_left(void);              /* samples written and not yet played */
 float sound_say_level(void);                /* 0..1, how loud it is now: for the Brick's face */
 

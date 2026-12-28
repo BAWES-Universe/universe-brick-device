@@ -81,6 +81,14 @@ static talkui_said_t why(int reason)
     }
 }
 
+/* What was to start and has not been handed to the board yet does not start. A recording that was to
+   be sent is stopped and thrown away. */
+static void cancel_starts(talkui_t *l)
+{
+    if (l->ask & TALKDO_SEND) l->ask |= TALKDO_DROP;
+    l->ask &= (uint8_t)~(TALKDO_LISTEN | TALKDO_SEND | TALKDO_PLAY);
+}
+
 static void send(world_t *w)
 {
     w->talk.ask |= TALKDO_SEND;
@@ -94,6 +102,7 @@ void talkui_hold(world_t *w, double since)
     l->held = true;
     if (l->stage == TALKUI_LISTEN) return;
     /* a new hold stops what is being said or waited for */
+    cancel_starts(l);
     if (l->stage == TALKUI_WAIT) l->ask |= TALKDO_STOP;
     if (l->stage == TALKUI_ANSWER) l->ask |= TALKDO_QUIET | TALKDO_DONE;
     life_wake(w);
@@ -104,7 +113,7 @@ void talkui_hold(world_t *w, double since)
     } else {
         stage(w, TALKUI_LISTEN);
         l->began = since;
-        l->take++;
+        if (!++l->take) l->take = 1;    /* 0 is no recording at all */
         l->ask |= TALKDO_LISTEN;
         l->mic = TALKMIC_OFF;
         l->level = 0;
@@ -117,6 +126,7 @@ void talkui_release(world_t *w, double t)
     talkui_t *l = &w->talk;
     if (l->stage != TALKUI_LISTEN) return;
     if (t - l->began < TALKUI_ENOUGH_S) {
+        cancel_starts(l);
         l->ask |= TALKDO_DROP;
         said(w, SAID_HOLD);
     } else {
@@ -129,9 +139,11 @@ static void dismiss(world_t *w)
 {
     talkui_t *l = &w->talk;
     if (l->stage == TALKUI_WAIT) {
+        cancel_starts(l);
         l->ask |= TALKDO_STOP;
         off(w);
     } else if (l->stage == TALKUI_ANSWER) {
+        cancel_starts(l);
         l->ask |= TALKDO_QUIET;
         finish(w);
     } else if (l->stage == TALKUI_SAID) {
@@ -164,6 +176,7 @@ void talkui_up(world_t *w, bool tap)
 void world_talk_off(world_t *w)
 {
     talkui_t *l = &w->talk;
+    cancel_starts(l);
     if (l->stage == TALKUI_LISTEN) l->ask |= TALKDO_DROP;
     if (l->stage == TALKUI_WAIT) l->ask |= TALKDO_STOP;
     if (l->stage == TALKUI_ANSWER) l->ask |= TALKDO_QUIET | TALKDO_DONE;
@@ -258,6 +271,8 @@ void world_set_talk(world_t *w, const talkin_t *in)
     case TALKUI_ANSWER: {
         const talkview_t *v = mine(w);
         if (!v || v->stage != TALKV_ANSWER) {
+            cancel_starts(l);
+            l->ask |= TALKDO_QUIET;     /* no voice goes on behind a closed screen */
             off(w);
         } else if (l->played_asked) {
             if (in->played == l->turn || t >= PLAY_WAIT_S) finish(w);

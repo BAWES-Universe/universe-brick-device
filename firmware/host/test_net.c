@@ -154,6 +154,14 @@ static void test_it_fails(void)
     fails_with(210, 3, FAIL_OTHER, "wrong kind of security");
     fails_with(203, 3, FAIL_OTHER, "refused");
 
+    /* however long the tick that ends a try, the wait for the remembered network starts after it */
+    setup_t late = shown();
+    wifi_creds_t mine = creds();
+    mine.who = 77;
+    setup_submit(&late, &mine);
+    CHECK(setup_tick(&late, SETUP_TRY_MS + 2000) == ACT_DROP, "tried again as it failed");
+    CHECK(late.who == 77 && !late.trial.who, "whose try it was is not kept");
+
     setup_t s = shown();
     const wifi_creds_t c = creds();
     setup_submit(&s, &c);
@@ -346,7 +354,8 @@ static void test_nothing_secret_in_the_log(void)
     if (!net || !page) return;
     CHECK(count(net, "ESP_LOG") - count(net, "ESP_LOG_NONE") == 1, "net.c logs outside say()");
     CHECK(count(page, "ESP_LOG") == 0, "setup_page.c logs");
-    CHECK(count(net, "printf(") == count(net, "snprintf(") && count(page, "printf(") == 0, "printed to the console");
+    CHECK(count(net, "printf(") == count(net, "snprintf(") && count(page, "printf(") == count(page, "snprintf("),
+          "printed to the console");
     for (const char *p = net; (p = strstr(p, "say(")) != NULL; p += 4) {
         const char *arg = p + 4;
         CHECK(*arg == '"' || !strncmp(arg, "line)", 5) || !strncmp(arg, "words)", 6) || !strncmp(arg, "const char", 10)
@@ -425,6 +434,10 @@ static void test_form(void)
                                            "ssid=a&city=3x", "ssid=a&city=-3" };
     for (size_t i = 0; i < sizeof no_city / sizeof *no_city; i++)
         CHECK(form_ok(no_city[i], &c) && !c.city, "%s gave city %d", no_city[i], c.city);
+
+    CHECK(form_ok("ssid=a&id=4294967295", &c) && c.who == 4294967295u, "the page's number: %u", (unsigned)c.who);
+    CHECK(form_ok("ssid=a", &c) && !c.who && form_ok("ssid=a&id=4294967296", &c) && !c.who
+          && form_ok("ssid=a&id=12x", &c) && !c.who, "a number that is none was kept");
 
     char body[1200];
     snprintf(body, sizeof body, "ssid=%.*s&pass=12345678", 32, "abcdefghijklmnopqrstuvwxyz0123456789");
@@ -559,15 +572,16 @@ static void test_names_and_routes(void)
     }
     static char list[16 * 1024];
     const int london = city_of_zone("Europe/London");
-    const size_t got = portal_cities_json(london, list, sizeof list);
+    const size_t got = portal_cities_json(london, london, list, sizeof list);
     char mine[32];
-    snprintf(mine, sizeof mine, "{\"mine\":%d,", london);
+    snprintf(mine, sizeof mine, "{\"mine\":%d,\"zone\":%d,", london, london);
     CHECK(got == strlen(list) && got > 5000 && !strncmp(list, mine, strlen(mine)) && !strcmp(list + got - 3, "]]}"),
           "the city list: %zu bytes, %.40s", got, list);
     CHECK(strstr(list, "\"Kuwait City\",0,0]") && !strchr(list, '\\'), "the city list's names");
     CHECK(strstr(list, "\"Abidjan\",9,0]") && strstr(list, "\"Tokyo\",8,"), "what a city's picture is");
-    CHECK(!portal_cities_json(london, list, 200), "a list that does not fit was sent");
-    CHECK(portal_cities_json(9999, list, sizeof list) && !strncmp(list, "{\"mine\":0,", 10), "an unknown city chosen");
+    CHECK(!portal_cities_json(london, london, list, 200), "a list that does not fit was sent");
+    CHECK(portal_cities_json(9999, 9999, list, sizeof list) && !strncmp(list, "{\"mine\":0,\"zone\":0,", 19),
+          "an unknown city chosen");
     CHECK(portal_route("/connect", false) == ROUTE_REDIRECT && portal_route("/", true) == ROUTE_REDIRECT, "wrong method");
 
     CHECK(portal_header_exact("http://192.168.4.1", "http://192.168.4.1"), "our own page refused");

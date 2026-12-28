@@ -730,6 +730,12 @@ static bool talk_sound(void *ctx, const uint8_t *data, size_t len)
 
 static void talk_note(void *ctx, const char *words) { note(ctx, words); }
 
+static void talk_unready(void *ctx)
+{
+    link_t *l = ctx;
+    if (l->io.unready) l->io.unready(l->io.ctx);
+}
+
 static void talk_release(void *ctx, uint8_t *rec)
 {
     link_t *l = ctx;
@@ -739,7 +745,7 @@ static void talk_release(void *ctx, uint8_t *rec)
 void link_set_talk(link_t *l, talk_t *t, uint8_t *sound, size_t cap)
 {
     const talk_io_t io = { .ctx = l, .send_text = talk_text, .send_binary = talk_sound, .note = talk_note,
-                           .release = talk_release, .rng = l->io.rng, .rng_ctx = l->io.rng_ctx };
+                           .release = talk_release, .unready = talk_unready, .rng = l->io.rng, .rng_ctx = l->io.rng_ctx };
     talk_init(t, &io, sound, cap);
     l->talk = t;
 }

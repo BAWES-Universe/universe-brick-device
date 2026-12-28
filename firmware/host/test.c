@@ -1408,6 +1408,62 @@ static bool something_shown(int y0, int y1)
     return false;
 }
 
+/* what had not reached the board yet is not started once it has been called off */
+static void test_talk_calls_off(void)
+{
+    static world_t w;
+    talkask_t ask;
+    world_init(&w, 0, 7);
+    w.net.v.saved = w.link.v.linked = true;
+
+    w.talk.stage = TALKUI_WAIT;
+    w.talk.ask = TALKDO_SEND;
+    world_talk_off(&w);
+    world_take_talk(&w, &ask);
+    CHECK(ask.bits == (TALKDO_DROP | TALKDO_STOP), "called off as it was sent: %d", ask.bits);
+
+    w.talk.stage = TALKUI_ANSWER;
+    w.talk.ask = TALKDO_PLAY;
+    world_talk_off(&w);
+    world_take_talk(&w, &ask);
+    CHECK(ask.bits == (TALKDO_QUIET | TALKDO_DONE), "called off as it was to play: %d", ask.bits);
+
+    w.talk.stage = TALKUI_OFF;
+    w.talk.take = UINT16_MAX;
+    talkui_hold(&w, 0);
+    CHECK(w.talk.take == 1, "a hold numbered %d", w.talk.take);
+    world_take_talk(&w, &ask);
+
+    /* the answer is taken away, as when the link is ended from a phone: the voice stops with it */
+    w.talk.stage = TALKUI_ANSWER;
+    const talkin_t gone = { 0 };
+    world_set_talk(&w, &gone);
+    world_take_talk(&w, &ask);
+    CHECK(w.talk.stage == TALKUI_OFF && (ask.bits & TALKDO_QUIET), "the voice went on: %d", ask.bits);
+}
+
+/* a caption far longer than a screen keeps to its width to the very end */
+static void test_long_caption(void)
+{
+    static char wide[TALK_CAPTION_ROOM];
+    memset(wide, 'W', sizeof wide - 1);
+    linked_brick(73);
+    say_something(1500);
+    turn_is(3, TALKV_THINKING);
+    pc_run(300);
+    answer_with(wide, true);
+    board.in.talk.progress = 1000;
+    pc_run(600);
+    int outside = 0, inside = 0;
+    for (int y = 214; y < 330; y++)
+        for (int x = 0; x < SCREEN_PX; x++) {
+            if (!pfb[y * SCREEN_PX + x]) continue;
+            if (x < 50 || x >= SCREEN_PX - 50) outside++;
+            else inside++;
+        }
+    CHECK(pw.talk.stage == TALKUI_ANSWER && inside && !outside, "the last page: %d inside, %d outside", inside, outside);
+}
+
 static void test_talk_screens(void)
 {
     /* no Wi-Fi saved: it says so at once, and the microphones stay off */
@@ -2545,6 +2601,8 @@ int main(void)
     test_power_on_lvgl();   /* after test_on_lvgl, which starts the pretend screen */
     test_power_key();
     test_talk_screens();
+    test_talk_calls_off();
+    test_long_caption();
     test_apps_on_lvgl();
     test_power_button();
     test_put_off();

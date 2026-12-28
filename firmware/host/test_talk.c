@@ -558,6 +558,9 @@ int main(void)
         { "Cafe\\u0301 so\\u00adft", "Cafe soft" },
         { "Ho\\u1ec7 \\u00e9", NULL },
         { "", "" },
+        /* a letter spelled longer than it should be is no letter at all */
+        { "a\xf0\x80\x82\xa1" "b", NULL },
+        { "\xf0\x82\x82\xac", NULL },
     };
     for (unsigned k = 0; k < sizeof captions / sizeof *captions; k++) {
         p = PLAIN;

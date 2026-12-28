@@ -51,10 +51,11 @@ route_t portal_route(const char *uri, bool post);
 /* The time zone name of "/cities?tz=..", or an empty string. */
 void portal_query_zone(const char *uri, char *zone, size_t room);
 /*
- * {"mine":30,"list":[[number,"name"],[number,"name",land,ground],..]} with the cities by name, and for
- * those with their own picture or ground, which; 0 if it does not fit.
+ * {"mine":30,"zone":30,"list":[[number,"name"],[number,"name",land,ground],..]}: the city shown as chosen,
+ * the one that goes with the time zone (used when none is chosen), and the cities by name, with which
+ * picture or ground for those that have their own. 0 if it does not fit.
  */
-size_t portal_cities_json(int mine, char *out, size_t room);
+size_t portal_cities_json(int mine, int of_zone, char *out, size_t room);
 
 /* WIFI:T:WPA;S:name;P:password;; with the signs that mean something escaped. */
 bool portal_wifi_text(const char *name, const char *pass, char *out, size_t room);

@@ -67,6 +67,7 @@ int setup_submit(setup_t *s, const wifi_creds_t *creds)
 {
     if (s->stage != SETUP_SHOW && s->stage != SETUP_PAGE && s->stage != SETUP_FAILED) return 0;
     s->trial = *creds;
+    s->who = creds->who;
     s->tries = 1;
     s->reason = 0;
     s->fail = FAIL_NONE;
@@ -195,7 +196,10 @@ static int step(setup_t *s, uint32_t ms)
 int setup_tick(setup_t *s, uint32_t ms)
 {
     if (!setup_is_open(s)) return 0;
+    const bool had_failed = s->stage == SETUP_FAILED;
     const int what = step(s, ms);
+    /* the try that has just failed: the wait for the remembered network starts now, not ms ago */
+    if (!had_failed && s->stage == SETUP_FAILED) return what;
     return what | remembered(s, ms);    /* nothing once closed: the stage is SETUP_OFF */
 }
 

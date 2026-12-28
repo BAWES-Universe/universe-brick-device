@@ -15,7 +15,6 @@ enum { F_SMALL = 0, F_MID = 1, F_TITLE = 3 };
 #define LINE_W 350                  /* a caption line, inside the round glass */
 #define LINE_H 34
 #define PAGE_LINES 4
-#define LINES_MOST 40
 #define CAPTION_TOP 226             /* the middle of its first line */
 
 #define FOOT 254                    /* where the big Brick stands, its size, and the words under it */
@@ -51,37 +50,29 @@ static void dots(render_t *r, const world_t *w, float y)
         render_add_ellipse(r, OP_ELLIPSE, SCREEN_C + (i - 1) * 24.0f, y, 6, 6, WHITE, i == lit ? 1.0f : .3f);
 }
 
-/* Where each line of the caption starts, broken between words; a word wider than a line, anywhere
-   between letters. Returns how many lines; start[n] is the end. */
-static int wrap(const char *s, uint16_t start[LINES_MOST + 1])
+/* Where the line after the one that starts at `at` starts: broken between words; a word wider than a
+   line, anywhere between letters. len: the caption is over. */
+static int next_line(const char *s, int len, int at)
 {
-    const int len = (int)strlen(s);
-    int n = 0, at = 0;
-    while (at < len && n < LINES_MOST) {
-        start[n++] = (uint16_t)at;
-        int fits = at, space = -1, i = at;
-        while (i < len) {
-            int next = i + 1;
-            while (next < len && ((uint8_t)s[next] & 0xc0) == 0x80) next++;
-            if (apps_caption_width(s + at, next - at) > LINE_W) break;
-            if (s[i] == ' ') space = i;
-            i = fits = next;
-        }
-        if (i >= len) at = len;
-        else if (s[i] == ' ') at = i + 1;
-        else if (space > at) at = space + 1;
-        else at = fits > at ? fits : i + 1;
+    int fits = at, space = -1, i = at;
+    while (i < len) {
+        int next = i + 1;
+        while (next < len && ((uint8_t)s[next] & 0xc0) == 0x80) next++;
+        if (apps_caption_width(s + at, next - at) > LINE_W) break;
+        if (s[i] == ' ') space = i;
+        i = fits = next;
     }
-    start[n] = (uint16_t)len;
-    return n;
+    if (i >= len) return len;
+    if (s[i] == ' ') return i + 1;
+    if (space > at) return space + 1;
+    return fits > at ? fits : i + 1;
 }
 
 /* The page of the caption that goes with where the voice is, or with the time it has been up. */
 static void caption(render_t *r, const world_t *w, const talkview_t *v)
 {
     const talkui_t *l = &w->talk;
-    uint16_t start[LINES_MOST + 1];
-    const int len = (int)strlen(v->caption), n = wrap(v->caption, start);
+    const int len = (int)strlen(v->caption);
     float far = 0;
     if (l->played_asked) {
         far = (float)l->progress / 1000;
@@ -90,16 +81,19 @@ static void caption(render_t *r, const world_t *w, const talkview_t *v)
         if (read < 4) read = 4;
         far = (float)((w->clock - l->began) / read);
     }
+    /* the last page whose first letter has been reached */
     int first = 0;
-    for (int p = PAGE_LINES; p < n; p += PAGE_LINES)
-        if ((float)start[p] <= far * (float)len) first = p;
-    const int lines = n - first < PAGE_LINES ? n - first : PAGE_LINES;
-    for (int i = 0; i < lines; i++) {
-        int from = start[first + i], to = start[first + i + 1];
+    for (int at = 0, n = 0; at < len; at = next_line(v->caption, len, at), n++)
+        if (n % PAGE_LINES == 0 && (float)at <= far * (float)len) first = at;
+    int from = first;
+    for (int i = 0; i < PAGE_LINES && from < len; i++) {
+        const int next = next_line(v->caption, len, from);
+        int to = next;
         while (to > from && v->caption[to - 1] == ' ') to--;
         apps_caption(r, v->caption + from, to - from, SCREEN_C, (float)(CAPTION_TOP + i * LINE_H), WHITE);
+        from = next;
     }
-    if (v->more && first + lines >= n) note(r, "More on your phone", 390);
+    if (v->more && from >= len) note(r, "More on your phone", 390);     /* said on the last page */
 }
 
 static brick_face_t said_face(int said)

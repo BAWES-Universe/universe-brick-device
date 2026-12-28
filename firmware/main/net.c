@@ -95,6 +95,7 @@ static bool s_named, s_second;      /* the time server's name resolves here; ask
 static int64_t s_asked_at;
 static int64_t s_retry_at, s_got_ip_at, s_lost_at, s_listed_at;
 static bool s_unsaved;              /* the last save or erase did not take: tried again */
+static bool s_rejoin_owed;          /* the remembered network was to be tried during a look round */
 static int64_t s_store_at;
 static bool s_on_saved;             /* the network last joined is the remembered one */
 static bool s_joining_trial;        /* the network last joined is the one the phone sent */
@@ -138,6 +139,14 @@ static uint32_t name_sum(const uint8_t *name, size_t len)
 
 /* -------------------------------------------------------------- what is remembered */
 
+/* Which network and zone the kept city was chosen with. A version before this one, put back for a
+   while, saves those two and leaves the city: it must not pass for the new network's. */
+static uint32_t city_for(const wifi_creds_t *c)
+{
+    return name_sum((const uint8_t *)c->ssid, strlen(c->ssid)) * 31u
+           + name_sum((const uint8_t *)c->zone, strlen(c->zone));
+}
+
 static void saved_load(void)
 {
     nvs_handle_t h;
@@ -152,6 +161,8 @@ static void saved_load(void)
     if (nvs_get_str(h, "zone", s_saved.zone, &c) != ESP_OK) s_saved.zone[0] = 0;
     if (nvs_get_i16(h, "off", &s_saved.offset_min) != ESP_OK) s_saved.offset_min = 0;
     if (nvs_get_u16(h, "city", &s_saved.city) != ESP_OK) s_saved.city = 0;
+    uint32_t chosen_for;    /* not there: a city saved before this was noted, taken as it is */
+    if (nvs_get_u32(h, "cityfor", &chosen_for) == ESP_OK && chosen_for != city_for(&s_saved)) s_saved.city = 0;
     nvs_close(h);
     s_rule = clock_rule_for(s_saved.zone, s_saved.offset_min);
 }
@@ -168,6 +179,7 @@ static void saved_store(void)
             if (err == ESP_OK) err = nvs_set_str(h, "zone", s_saved.zone);
             if (err == ESP_OK) err = nvs_set_i16(h, "off", s_saved.offset_min);
             if (err == ESP_OK) err = nvs_set_u16(h, "city", s_saved.city);
+            if (err == ESP_OK) err = nvs_set_u32(h, "cityfor", city_for(&s_saved));
         } else {
             err = nvs_erase_all(h);     /* this namespace only */
             /* if that fails, at least leave no network to go back to after a restart */
@@ -454,12 +466,13 @@ static void page_requested(bool page)
     xSemaphoreGive(s_lock);
 }
 
-static void page_status(int *stage, int *fail, int *saved)
+static void page_status(int *stage, int *fail, int *saved, uint32_t *who)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *stage = s_setup.stage;
     *fail = s_setup.fail;
     *saved = s_kept;
+    *who = s_setup.who;
     xSemaphoreGive(s_lock);
 }
 
@@ -569,7 +582,12 @@ static void stop_setup_things(void)
  */
 static void try_saved(void)
 {
-    if (!s_saved.ssid[0] || s_no_pass || s_asleep || s_sta_up || atomic_load(&s_scanning)) return;
+    s_rejoin_owed = false;
+    if (!s_saved.ssid[0] || s_no_pass || s_asleep || s_sta_up) return;
+    if (atomic_load(&s_scanning)) {
+        s_rejoin_owed = true;       /* tried once the look round is over */
+        return;
+    }
     leave();
     join(&s_saved);
 }
@@ -578,6 +596,7 @@ static void act(int what)
 {
     if (what & ACT_DROP) leave();
     if (what & ACT_REJOIN) try_saved();
+    if (what & (ACT_CONNECT | ACT_STOP)) s_rejoin_owed = false;
     if (what & ACT_CONNECT) {
         wifi_creds_t c;
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -721,7 +740,16 @@ static void handle(const msg_t *m)
         if (m->type == MSG_PHONE_CAME && waiting && !s_sta_up) leave();
         return;
     }
-    case MSG_SCANNED: scanned(); return;
+    case MSG_SCANNED: {
+        scanned();
+        /* not over a try the phone has sent since */
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        const bool between = s_setup.stage == SETUP_SHOW || s_setup.stage == SETUP_PAGE
+                             || s_setup.stage == SETUP_FAILED;
+        xSemaphoreGive(s_lock);
+        if (s_rejoin_owed && between) act(ACT_REJOIN);
+        return;
+    }
     case MSG_SCAN: {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         const bool idle = setup_is_open(&s_setup) && s_setup.stage != SETUP_TRYING && s_setup.stage != SETUP_CHECKING;
@@ -936,7 +964,12 @@ static void net_task(void *arg)
         act(what);
         if (s_retry_at && now >= s_retry_at) rejoin_saved();
         /* what could not be written or erased is written as it now stands */
-        if (s_unsaved && now >= s_store_at) saved_store();
+        if (s_unsaved && now >= s_store_at) {
+            saved_store();
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            if (!s_unsaved && s_kept < 0) s_kept = 1;   /* a page still asking hears that it is kept now */
+            xSemaphoreGive(s_lock);
+        }
         /* a join that neither works nor fails would otherwise be the last one */
         if (s_saved.ssid[0] && !s_has_ip && !s_retry_at && !s_ap && !s_asleep && s_lost_at
             && now - s_lost_at > MISSING_MS && now - s_listed_at > 60000) {

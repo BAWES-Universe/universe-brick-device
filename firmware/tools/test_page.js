@@ -40,13 +40,14 @@ const server = http.createServer((req, res) => {
     return res.end(PAGE);
   }
   if (url.pathname === '/networks') return json(brick.nets ? { ready: true, list: brick.nets } : { ready: false, list: [] });
-  if (url.pathname === '/cities') return json({ mine: brick.mine, list: CITIES });
+  if (url.pathname === '/cities') return json({ mine: brick.mine, zone: brick.zone ?? brick.mine, list: CITIES });
   if (url.pathname === '/scan') { brick.scans++; return json({ ok: true }); }
   if (url.pathname === '/connect') {
     let body = '';
     req.on('data', d => { body += d; });
     return req.on('end', () => {
       brick.sent.push({ type: req.headers['content-type'], form: Object.fromEntries(new URLSearchParams(body)) });
+      brick.by = brick.by || brick.sent[brick.sent.length - 1].form.id;
       if (brick.connect === 'lost') { brick.polls = 0; brick.sending = true; return req.socket.destroy(); }
       if (brick.connect) return json({ ok: false, error: brick.connect });
       brick.polls = 0;
@@ -61,7 +62,7 @@ const server = http.createServer((req, res) => {
     const at = Math.min(Math.floor(brick.polls++ / 2), brick.script.length - 1), stage = brick.script[at];
     const done = stage === 'done', late = brick.polls - 2 * (brick.script.length - 1) > brick.savedAfter;
     brick.stage = stage;
-    return json({ stage, fail: done || stage === 'failed' ? brick.fail : 'none', saved: done && late ? brick.saved : '' });
+    return json({ stage, fail: done || stage === 'failed' ? brick.fail : 'none', saved: done && late ? brick.saved : '', by: brick.by });
   }
   res.writeHead(302, { Location: '/' });
   res.end();
@@ -258,6 +259,8 @@ const check = (ok, what) => { checks++; if (!ok) { failed++; console.log('FAILED
   page = await open();
   await join(page);
   check(await waitTitle(page, 'Your Brick is connected'), 'done, then gone');
+  check((await page.textContent('#view')).includes('didn’t say whether'), 'a save never heard of passes for done');
+  await look(page, 'save-unheard');
   await page.context().close();
 
   /* slow answers, slower than the page's patience for one */
@@ -272,6 +275,32 @@ const check = (ok, what) => { checks++; if (!ok) { failed++; console.log('FAILED
   reset({ sending: true, stage: 'checking', script: ['checking', 'checking', 'done'] });
   page = await open();
   check(await waitTitle(page, 'Your Brick is connected'), 'opened again');
+  /* a try this page did not send: nothing is named */
+  check(!(await page.textContent('#view')).includes('Wi-Fi') && !(await page.isVisible('#city')), 'another try is given a name');
+  await look(page, 'done-not-ours');
+  await page.context().close();
+  reset({ sending: true, stage: 'trying', script: ['trying', 'failed'], fail: 'password' });
+  page = await open();
+  check(await waitTitle(page, 'Couldn’t connect'), 'another try, failed');
+  check(await page.getByRole('button', { name: 'Try again' }).count() === 0, 'another try can be sent again');
+  await page.context().close();
+  /* another phone's try goes in while this one's is being told: not this one's success */
+  reset({ by: '1' });
+  page = await open();
+  await join(page);
+  check(await waitTitle(page, 'Your Brick is connected'), 'overtaken');
+  check(!(await page.textContent('#view')).includes('Home 2.4'), 'another try passes for this one');
+  await page.context().close();
+  /* "Not listed" shows what the Brick will use: the time zone's city */
+  reset({});
+  page = await open();
+  await net(page, 'Home 2.4').waitFor();
+  await page.click('#city');
+  await page.getByRole('button', { name: 'Not listed' }).click();
+  check((await page.textContent('#city')).includes('Kuwait City'), 'not listed: ' + await page.textContent('#city'));
+  await join(page);
+  check(await waitTitle(page, 'Your Brick is connected') && brick.sent[0].form.city === '0'
+    && (await page.textContent('#view')).includes('Kuwait City'), 'not listed, at the end');
   await page.context().close();
 
   /* an open network goes at once; another network is typed */

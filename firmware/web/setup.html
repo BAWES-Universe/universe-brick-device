@@ -89,6 +89,7 @@ const S={lang:'en',dir:'ltr',
   noclock:'Connected, without a clock',
   noclockwhy:'The time server didn\u2019t answer. If this network has a sign-in page, as in hotels, your Brick can\u2019t use it. Set it up again with another network or your phone\u2019s hotspot.',
   unsaved:'Your Brick couldn\u2019t save this network yet. It keeps trying. If it has forgotten it after a restart, set it up again.',
+  unsure:'Your Brick didn\u2019t say whether it saved this network. If it has forgotten it after a restart, set it up again.',
   wifi:'Wi-Fi',city:'City',time:'Time',
   nonet:'No internet',
   nonetwhy:'{name} may ask people to sign in on a web page, which your Brick can\u2019t open. Try another network or your phone\u2019s hotspot.',
@@ -188,10 +189,12 @@ function brick(x,y,s,q,face,dx){const w=32*s*(1+q*.8),h=32*s*(1-q);g.save();g.tr
 const $=i=>document.getElementById(i);
 const calm=matchMedia('(prefers-reduced-motion: reduce)');
 const st={step:'pick',nets:null,net:null,name:'',pw:'',show:false,note:'',bad:false,phase:0,end:'',saved:'',
-  city:{n:0,name:'',land:TOWN,ground:GRASS},cities:[]};
+  city:{n:0,name:'',land:TOWN,ground:GRASS},cities:[],
+  unlisted:{n:0,name:'',land:TOWN,ground:GRASS},    /* what the Brick uses with no city chosen: its time zone's */
+  ours:true};                                       /* the try being told about is the one this page sent */
 const zone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone||'';
 const fill=(t,name)=>t.replace('{name}',()=>name);       /* a name is never read as a pattern */
-const netName=()=>(st.net?st.net.name:st.name)||S.yours;
+const netName=()=>st.ours&&(st.net?st.net.name:st.name)||S.yours;
 
 const el=(t,p={},...k)=>{const e=Object.assign(document.createElement(t),p);e.append(...k);return e};
 const button=(cls,text,onclick)=>el('button',{type:'button',className:cls,textContent:text,onclick});
@@ -211,8 +214,8 @@ function go(step,more={}){const moved=step!==st.step;Object.assign(st,more,{step
   if(moved){scrollTo(0,0);const f=step==='pass'?$(st.net?'wifi-pw':'net-name'):document.querySelector('h1');if(f)f.focus({preventScroll:true})}}
 
 function cityButton(){const b=$('city'),done=st.step==='done';
-  b.hidden=!st.cities.length||!['pick','pass','done'].includes(st.step)||(done&&!st.city.n);
-  const name=st.city.n?st.city.name:S.choosecity;
+  b.hidden=!st.cities.length||!['pick','pass','done'].includes(st.step)||(done&&(!st.city.name||!st.ours));
+  const name=st.city.name||S.choosecity;
   b.disabled=done;b.replaceChildren(pin(),el('span',{textContent:name}),...(done?[]:[chevron()]));
   if(done)b.removeAttribute('aria-label');else b.setAttribute('aria-label',fill(S.change,name))}
 
@@ -265,7 +268,7 @@ function cityScreen(){
   const row=c=>{const b=el('button',{type:'button',className:'net',onclick:()=>pick(c)},el('i',{textContent:c.n?c.name:S.nocity}));
     if(c.n===st.city.n){b.append(tick());b.setAttribute('aria-current','true')}return el('li',{},b)};
   const draw=()=>{const q=plain(find.value.trim());
-    list.replaceChildren(...[{n:0,name:'',land:TOWN,ground:GRASS}].filter(()=>!q).concat(st.cities.filter(c=>plain(c.name).includes(q))).map(row))};
+    list.replaceChildren(...[st.unlisted].filter(()=>!q).concat(st.cities.filter(c=>plain(c.name).includes(q))).map(row))};
   find.oninput=draw;draw();
   show(...head(S.choosecity,S.citywhy),el('div',{className:'box'},find),list,button('text',S.back,()=>go(st.from)))}
 
@@ -275,7 +278,8 @@ const clockNow=()=>{const d=new Date;return(d.getHours()%12||12)+':'+String(d.ge
 function render(){
   cityButton();
   const another=cls=>button(cls,S.another,()=>go('pick',{bad:false,note:''}));
-  const fail=(title,why)=>show(...head(title,why),another('go'),button('text',S.retry,connect));
+  /* there is nothing to send again for a try this page did not send */
+  const fail=(title,why)=>show(...head(title,why),another('go'),...(st.ours?[button('text',S.retry,connect)]:[]));
   switch(st.step){
   case'pick':show(...head(S.pick),...(st.note?[el('p',{className:'oops mid',textContent:st.note,role:'alert'})]:[]),
       ...(st.nets&&!st.nets.length?[el('p',{className:'sub',textContent:S.none})]:[]),networks(),
@@ -287,12 +291,14 @@ function render(){
     if(!$('live')){show(...head(S.connecting,' '),el('div',{className:'steps',id:'steps'},el('i'),el('i'),el('i')));
       const p=document.querySelector('.sub');p.id='live';p.setAttribute('role','status');$('steps').setAttribute('aria-hidden','true')}
     $('live').textContent=say;[...$('steps').children].forEach((e,k)=>e.className=k<st.phase?'ok':k===st.phase?'on':'');break}
-  case'done':{const untimed=st.end==='nointernet',unsaved=st.saved==='no';
+  case'done':{const untimed=st.end==='nointernet',unsaved=st.saved==='no',unsure=!st.saved;
     show(...head(untimed?S.noclock:S.done,S.close),
-      el('div',{className:'group'},fact(S.wifi,netName()),...(st.city.n?[fact(S.city,st.city.name)]:[]),...(untimed?[]:[fact(S.time,clockNow())])),
+      el('div',{className:'group'},...(st.ours?[fact(S.wifi,netName()),...(st.city.name?[fact(S.city,st.city.name)]:[])]:[]),
+        ...(untimed?[]:[fact(S.time,clockNow())])),
       ...(untimed?[el('p',{className:'foot',textContent:S.noclockwhy})]:[]),
-      ...(unsaved?[el('p',{className:'oops',textContent:S.unsaved,role:'alert'})]:[]));break}
-  case'nonet':fail(S.nonet,fill(S.nonetwhy,netName()));break;
+      ...(unsaved||unsure?[el('p',{className:'oops',textContent:unsaved?S.unsaved:S.unsure,role:'alert'})]:[]));break}
+  case'nonet':{const why=fill(S.nonetwhy,netName());
+    fail(S.nonet,netName()===S.yours?why[0].toUpperCase()+why.slice(1):why);break}
   case'notfound':fail(S.notfound,S.notfoundwhy);break;
   case'failed':fail(S.failed,fill(S.failedwhy,netName()));break;
   case'closed':show(...head(S.closed,S.closedwhy));break;
@@ -307,6 +313,8 @@ async function ask(url,options){const c=new AbortController,t=setTimeout(()=>c.a
 const post=(url,body)=>ask(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
 
 let looking=0,chosen=false;
+/* this page's own number: the Brick's status names whose try it is about */
+const me=String(crypto.getRandomValues(new Uint32Array(1))[0]||1);
 async function look(tries){const mine=++looking;let j=null;
   try{j=await ask('/networks')}catch(e){}
   if(mine!==looking)return;
@@ -318,9 +326,9 @@ async function again(){looking++;st.nets=null;st.note='';render();try{await post
 let timer=0,misses=0,joined=false,waited=0;
 async function connect(){
   clearTimeout(timer);misses=0;joined=false;waited=0;
-  const body=new URLSearchParams({ssid:st.net?st.net.name:st.name,pass:st.pw,tz:zone(),off:String(-new Date().getTimezoneOffset()),city:String(st.city.n)});
+  const body=new URLSearchParams({ssid:st.net?st.net.name:st.name,pass:st.pw,tz:zone(),off:String(-new Date().getTimezoneOffset()),city:String(st.city.n),id:me});
   const passStep=note=>go('pass',{note,bad:false});
-  go('join',{phase:0,note:'',bad:false,end:'',saved:''});
+  go('join',{phase:0,note:'',bad:false,end:'',saved:'',ours:true});
   try{const j=await post('/connect',body.toString());
     if(!j.ok){if(st.net&&st.net.open)go('pick',{note:j.error});else passStep(j.error);return}}
   catch(e){/* the answer may be lost though the request arrived: the status tells */}
@@ -333,12 +341,13 @@ async function watch(){
   let j;
   try{j=await ask('/status');misses=0}
   catch(e){if(++misses>8){if(joined)finish();else go('gone')}else timer=setTimeout(watch,900);return}
+  if(['trying','checking','done','failed'].includes(j.stage))st.ours=j.by===me;
   if(j.stage==='done'){joined=true;st.end=j.fail;st.saved=j.saved;
     /* the last bar fills when the Brick has saved, or has said it could not */
     if(j.saved||++waited>5){finish();return}
     go('join',{phase:2})}
   else if(j.stage==='failed'){
-    if(j.fail==='password'){if(st.net&&st.net.open){go('failed')}else go('pass',{bad:true,note:S.why})}
+    if(j.fail==='password'&&st.ours){if(st.net&&st.net.open){go('failed')}else go('pass',{bad:true,note:S.why})}
     else go(j.fail==='nointernet'?'nonet':j.fail==='notfound'?'notfound':'failed');return}
   else if(j.stage==='off'){if(joined)finish();else go('closed');return}
   /* still waiting: the request never reached the Brick, so the form comes back */
@@ -349,7 +358,8 @@ async function watch(){
 async function cities(tries){
   try{const j=await ask('/cities?tz='+encodeURIComponent(zone()));
     st.cities=j.list.map(c=>({n:c[0],name:c[1],land:c.length>2?c[2]:TOWN,ground:c.length>3?c[3]:GRASS}));
-    const mine=st.cities.find(c=>c.n===j.mine);
+    const mine=st.cities.find(c=>c.n===j.mine),of=st.cities.find(c=>c.n===j.zone);
+    if(of)st.unlisted={...of,n:0};
     if(mine&&!chosen){st.city=mine;paint(mine)}
     cityButton()}
   catch(e){if(tries<3)setTimeout(()=>cities(tries+1),1500)}}
@@ -375,7 +385,7 @@ $('sky').setAttribute('aria-label',S.scene);
 paint(st.city);animate();setInterval(animate,66);setInterval(()=>paint(st.city),60000);
 render();look(0);cities(0);
 /* opened again while the Brick is busy with a try: show that, not the list */
-ask('/status').then(j=>{if(st.step==='pick'&&['trying','checking','done'].includes(j.stage)){go('join',{phase:j.stage==='checking'?1:0});watch()}}).catch(()=>{});
+ask('/status').then(j=>{if(st.step==='pick'&&['trying','checking','done'].includes(j.stage)){go('join',{phase:j.stage==='checking'?1:0,ours:j.by===me});watch()}}).catch(()=>{});
 </script>
 </body>
 </html>

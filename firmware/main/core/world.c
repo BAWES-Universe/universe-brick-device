@@ -443,11 +443,13 @@ void world_go(world_t *w, view_t view, float x, float y)
 static bool in_app(const world_t *w) { return w->view >= VIEW_FIRST_APP && w->view < VIEW_FIRST_APP + APP_COUNT; }
 
 /* a finger in an app when a talk screen comes up: ended as if lifted, so the app is as it was */
-static void touch_end(world_t *w)
+static void touch_end(world_t *w, double t)
 {
     if (!w->p.on || w->p.talk) return;
+    const bool apps_has_it = in_app(w) && !w->p.edge;     /* one at the bottom edge it never heard of */
     w->p.edge = EDGE_NONE;
-    if (in_app(w)) apps_up(w, false);
+    w->p.t_up = t;
+    if (apps_has_it) apps_up(w, false);
     w->p.on = false;
     w->b.held = w->b.grab = false;
     w->sel = SEL_NONE;
@@ -474,7 +476,7 @@ void world_button(world_t *w, bool pressed, double t)
         w->button_down = true;
         w->button_since = t;
     } else if (w->button_down && !w->talk.held && t - w->button_since >= TALKUI_HOLD_S) {
-        touch_end(w);
+        touch_end(w, t);
         talkui_hold(w, w->button_since);
     }
 }
@@ -538,7 +540,7 @@ static bool edge_up(world_t *w)
     const brick_pointer_t *p = &w->p;
     if (p->edge == EDGE_WAIT) edge_give(w);         /* a tap */
     if (p->edge != EDGE_SWIPE) return false;
-    if (!playing(w) && p->sy - p->y >= EDGE_FLICK_PX && p->vy < -EDGE_FLICK) world_go(w, VIEW_APPS, SCREEN_C, SCREEN_C);
+    if (!playing(w) && p->sy - p->y >= EDGE_FLICK_PX && p->t_up - p->t_move <= .09 && p->vy < -EDGE_FLICK) world_go(w, VIEW_APPS, SCREEN_C, SCREEN_C);
     return true;
 }
 

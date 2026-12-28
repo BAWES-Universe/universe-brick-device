@@ -111,6 +111,7 @@ typedef struct {
     /* for spoken turns: a binary frame, and a recording done with (wiped). May be NULL with no talking. */
     bool (*send_binary)(void *ctx, const uint8_t *data, size_t len);
     void (*release)(void *ctx, uint8_t *rec);
+    void (*unready)(void *ctx);     /* see talk_io_t; may be NULL */
     /* each must be safe against a power cut before it returns true */
     bool (*keep_secrets)(void *ctx, const link_secrets_t *s);
     bool (*keep_bricks)(void *ctx, const link_bricks_t *b);

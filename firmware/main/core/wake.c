@@ -6,6 +6,7 @@
 #define QUICK_S 0.02f
 #define SLOW_S  0.06f
 #define PAST_S  0.1f
+#define GAP_S   0.6f    /* longer than any planned wait between two readings */
 
 void wake_init(wake_t *w)
 {
@@ -26,7 +27,8 @@ static void forget(wake_t *w, float x, float y, float z)
 int wake_feed(wake_t *w, float ax, float ay, float az, float dt)
 {
     if (!isfinite(ax) || !isfinite(ay) || !isfinite(az) || !(dt > 0)) return 0;
-    if (dt > .1f) dt = .1f;
+    const float gone = dt;      /* since the reading before */
+    if (dt > .1f) dt = .1f;     /* the filters take no longer a step than this */
     if (!w->started) {
         w->started = true;
         w->fx = w->sx = ax;
@@ -55,6 +57,7 @@ int wake_feed(wake_t *w, float ax, float ay, float az, float dt)
     const float x = w->fx / n, y = w->fy / n, z = w->fz / n;
     const float turning = sqrtf((w->fx - w->sx) * (w->fx - w->sx) + (w->fy - w->sy) * (w->fy - w->sy)
                                 + (w->fz - w->sz) * (w->fz - w->sz)) / (SLOW_S - QUICK_S);
+    if (gone > GAP_S) w->held_s = 0;    /* readings were missed: how long it has been still is not known */
     if (!jolt && turning < LIFT_TURNING_G_S && fabsf(z) >= LIFT_UP_Z) w->held_s += dt;
     else {
         w->held_s = 0;
@@ -74,13 +77,15 @@ int wake_feed(wake_t *w, float ax, float ay, float az, float dt)
             forget(w, x, y, z);
         }
     }
-    w->since_past += dt;
-    if (w->since_past >= PAST_S) {
+    /* by the time that has gone by, so that what was held before readings were missed is as old as it is */
+    w->since_past += gone;
+    for (int i = 0; i < WAKE_PAST && w->since_past >= PAST_S; i++) {
         w->since_past -= PAST_S;
         w->past[w->at][0] = (int8_t)lroundf(x * 127);
         w->past[w->at][1] = (int8_t)lroundf(y * 127);
         w->past[w->at][2] = (int8_t)lroundf(z * 127);
         w->at = (w->at + 1) % WAKE_PAST;
     }
+    if (w->since_past >= PAST_S) w->since_past = 0;     /* a gap longer than all that is remembered */
     return lift;
 }

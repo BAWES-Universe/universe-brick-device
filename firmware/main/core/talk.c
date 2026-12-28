@@ -47,6 +47,7 @@ static void wipe(talk_t *t)
 
 static void drop_sound(talk_t *t)
 {
+    if (t->v.sound_ready && t->io.unready) t->io.unready(t->io.ctx);
     if (t->sound && t->sound_got) memset(t->sound, 0, t->sound_got);
     t->sound_want = t->sound_got = 0;
     t->v.sound_wanted = t->v.sound_ready = false;
@@ -307,7 +308,8 @@ static bool caption_plain(const char *in, char *out, size_t room)
         char one[4] = { 0, 0, 0, 0 };
         if (c >= 32 && c <= 126) one[0] = (char)c, as = one;
         else if (c == 0xad || (c >= 0x300 && c <= 0x36f)) as = "";      /* a soft hyphen; a loose accent */
-        else if ((c >= 0xa1 && c <= 0x17f && c != 0xb7) || c == 0x20ac) {
+        else if ((c >= 0xa1 && c <= 0x17f && c != 0xb7 && len == 2) || (c == 0x20ac && len == 3)) {
+            /* only as they are properly written: a longer spelling of one would overfill `one` */
             memcpy(one, p - len, (size_t)len);      /* as it came: two bytes, or three for the euro */
             as = one;
         }

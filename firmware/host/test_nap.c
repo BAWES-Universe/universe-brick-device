@@ -79,6 +79,7 @@ static void history(void)
 
     CHECK(run(&d, &r, 1, true, false, 100, &at, 0) == 1);   /* pulled */
     CHECK(d.line[1].flags == (DRAIN_PULLED | DRAIN_TIME));
+    CHECK(!drain_summary(&d, line, sizeof line));      /* nothing measured off the cable yet */
     CHECK(run(&d, &r, 899, false, false, 98, &at, 900) == 0);
     CHECK(run(&d, &r, 1, false, false, 98, &at, 900) == 1);     /* a quarter of an hour */
     CHECK(d.line[2].percent == 98 && d.line[2].lit == 0 && d.line[2].slept == 90);
@@ -96,6 +97,14 @@ static void history(void)
     CHECK(!strncmp(line, "off the cable: 100% to 60% in 0 h 36 min", 40));
     drain_words(&d.line[5], line, sizeof line);
     CHECK(strstr(line, "60%") && strstr(line, "cable in") && strstr(line, "UTC"));
+    {   /* charged, and just pulled again: the charging is not told as time off the cable */
+        static drain_t more;
+        more = d;
+        drain_run_t then = r;
+        uint32_t when = at;
+        CHECK(run(&more, &then, 1, false, false, 90, &when, 0) == 1);
+        CHECK(!drain_summary(&more, line, sizeof line));
+    }
 
     /* kept and read back; anything else is refused */
     static drain_t back;

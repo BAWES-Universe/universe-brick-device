@@ -166,6 +166,7 @@ static void hear(void)
         }
         return;
     }
+    s_failed_reads = 0;         /* only failures in a row count */
     float squares = 0;
     for (int i = 0; i < VOICE_FRAME; i++) squares += (float)s_block[i] * (float)s_block[i];
     const float rms = sqrtf(squares / VOICE_FRAME);
@@ -207,6 +208,7 @@ static void wipe_answer(void)
     s_answer = NULL;
     /* the ring too, once the mixer is done with it */
     for (int i = 0; i < 20 && sound_say_active() && audio_ready(); i++) vTaskDelay(pdMS_TO_TICKS(5));
+    if (!audio_ready()) sound_say_drop();       /* nothing is left to finish it */
     if (s_ring && !sound_say_active()) memset(s_ring, 0, RING * sizeof *s_ring);
 }
 
@@ -256,6 +258,11 @@ static void speak(void)
         const int64_t whole = (int64_t)s_sound_len * 1000000 / MP3_BYTES_PER_S, gone = esp_timer_get_time() - s_since;
         if (gone >= whole) played(turn);
         else atomic_store(&s_progress, (unsigned)(gone * 1000 / whole));
+        return;
+    }
+    if (!audio_ready()) {
+        ESP_LOGW(TAG, "the speaker stopped during the answer");
+        played(turn);
         return;
     }
     const bool more = answer_step(s_answer);

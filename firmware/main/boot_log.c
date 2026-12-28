@@ -92,6 +92,7 @@ void boot_log_start(uint8_t power_on, uint8_t power_off)
     s_setup_word = s_state_word = 0;
 
     s_drain = heap_caps_calloc(1, sizeof *s_drain, MALLOC_CAP_SPIRAM);
+    if (s_drain) drain_open(s_drain, 0);    /* marked as ours even if nothing can be read now */
 
     nvs_handle_t h;
     if (nvs_open(NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {

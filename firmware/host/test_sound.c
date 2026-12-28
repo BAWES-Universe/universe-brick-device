@@ -343,6 +343,17 @@ static void test_say(void)
     render(out, BLOCK);
     CHECK(!sound_say_active(), "cut before a sample");
 
+    /* a speaker that has stopped takes nothing: what was to be said is dropped where it lies */
+    CHECK(sound_say_begin(), "for a speaker that stops");
+    written = 0;
+    say_tone(out, RATE / 10, RATE, &written);
+    sound_say_stop();
+    CHECK(sound_say_active() && !sound_say_begin(), "cut by nobody");
+    sound_say_drop();
+    CHECK(!sound_say_active() && !sound_say_left() && sound_say_level() == 0 && sound_say_begin(), "not dropped");
+    sound_say_stop();
+    render(out, BLOCK);
+
     /* the music drops under it and comes back */
     sound_reset();
     music_play(1);

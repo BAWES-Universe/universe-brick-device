@@ -1128,6 +1128,34 @@ static void test_leave_by_swipe(void)
     swipe_by(&w, 300, 430, 0, -170, .2f);
     CHECK(w.app.spin.v == 0, "leaving turned the spinner");
 
+    /* a finger that has stopped is no flick, however fast it got there */
+    w = in_app(VIEW_FOCUS);
+    world_touch_down(&w, SCREEN_C, 450, w.now);
+    for (int i = 1; i <= 5; i++) world_touch_move(&w, SCREEN_C, 450 - i * 20, w.now + i * .016);
+    world_touch_up(&w, w.now + 1.1);
+    CHECK(w.view == VIEW_FOCUS, "a stopped finger left the app");
+
+    /* the side button held while a swipe from the edge is under way: the app never had that finger */
+    w = in_app(VIEW_CALC);
+    world_button(&w, false, w.now);
+    world_touch_down(&w, 195, 440, w.now);
+    world_touch_move(&w, 195, 350, w.now + .1);
+    world_button(&w, true, w.now + .2);
+    world_button(&w, true, w.now + .8);
+    CHECK(!strcmp(w.app.calc.s, "0"), "talking pressed a key: %s", w.app.calc.s);
+
+    /* and one that had stopped on the spinner does not fling it when the button is held */
+    w = in_app(VIEW_SPINNER);
+    world_button(&w, false, w.now);
+    world_touch_down(&w, SCREEN_C + 120, SCREEN_C, w.now);
+    for (int i = 1; i <= 8; i++) {
+        const float a = i * TAU_F / 60;
+        world_touch_move(&w, SCREEN_C + cosf(a) * 120, SCREEN_C + sinf(a) * 120, w.now + i * .016);
+    }
+    world_button(&w, true, w.now + .7);
+    world_button(&w, true, w.now + 1.3);
+    CHECK(w.app.spin.v == 0, "a stopped finger flung the spinner: %.1f", w.app.spin.v);
+
     /* the flying game: quick strokes up from "Tap to fly", and sloppy taps at the very edge in flight */
     for (int x = 133; x <= 333; x += 20)
         for (int y = 375; y <= 415; y += 5) {

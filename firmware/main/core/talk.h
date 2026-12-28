@@ -69,6 +69,7 @@ typedef struct {
     bool (*send_binary)(void *ctx, const uint8_t *data, size_t len);
     void (*note)(void *ctx, const char *words);
     void (*release)(void *ctx, uint8_t *rec);   /* the recording, wiped, is the caller's again; may be NULL */
+    void (*unready)(void *ctx);     /* a whole sound is about to be wiped: nobody may be reading it; may be NULL */
     link_rng_t rng;
     void *rng_ctx;
 } talk_io_t;

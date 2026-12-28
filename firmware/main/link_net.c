@@ -38,7 +38,7 @@
 #define MODEL "Brick with a round screen"
 
 
-typedef enum { EV_OPENED, EV_CLOSED, EV_MESSAGE, EV_REQUEST, EV_BINARY, EV_TALK, EV_TALK_STOP, EV_TALK_DONE } ev_type_t;
+typedef enum { EV_OPENED, EV_CLOSED, EV_MESSAGE, EV_REQUEST, EV_BINARY, EV_TALK } ev_type_t;
 
 typedef struct {
     uint8_t type;
@@ -66,7 +66,11 @@ static bool s_in_bad, s_in_binary;
 static talk_t *s_talk;
 static talkview_t *s_talk_view;         /* guarded by s_lock, like s_view */
 static const uint8_t *s_talk_sound;
+static SemaphoreHandle_t s_sound_lock;  /* held while the sound is copied out, and to say it is going */
 static uint16_t s_talk_id;              /* the link task's: the turn the view is about */
+/* The turn to be given up, or to be said done, by its id; 0: none. Not through the queue, which can
+   stay full while a send is slow: a cancel must not be lost. */
+static atomic_uint s_stop_id, s_done_id;
 
 static void say(const char *words)
 {
@@ -221,6 +225,17 @@ static void io_release(void *ctx, uint8_t *rec)
     free(rec);      /* talk.c wiped it */
 }
 
+/* The answer's sound is about to be wiped: a copy being made is waited for, and no other starts. */
+static void io_unready(void *ctx)
+{
+    (void)ctx;
+    xSemaphoreTake(s_sound_lock, portMAX_DELAY);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_talk_view->sound_ready = false;
+    xSemaphoreGive(s_lock);
+    xSemaphoreGive(s_sound_lock);
+}
+
 /* ------------------------------------------------------------ what is remembered */
 
 /* Kept in plain form: encrypting it would burn eFuses, which this board never does. */
@@ -299,6 +314,8 @@ static void give_back(link_secrets_t *kept, link_bricks_t *bricks, QueueHandle_t
     s_link = NULL, s_view = NULL, s_talk_view = NULL, s_in = NULL;
     if (s_lock) vSemaphoreDelete(s_lock);
     s_lock = NULL;
+    if (s_sound_lock) vSemaphoreDelete(s_sound_lock);
+    s_sound_lock = NULL;
     if (queue) vQueueDelete(queue);
 }
 
@@ -356,6 +373,12 @@ static bool talk_ready(void)
 static void talk_take(ev_t *e)
 {
     s_talk_id = e->gen;
+    if (atomic_load(&s_stop_id) == e->gen) {
+        /* given up while it was still in the queue: it is not sent, and neither is one before it */
+        memset(e->text, 0, e->len);
+        if (s_talk) talk_stop(s_talk);
+        return;
+    }
     if (talk_ready()) {
         link_talk(s_link, (uint8_t *)e->text, e->len, e->requests);
         e->text = NULL;         /* the turn's now */
@@ -367,6 +390,16 @@ static void talk_take(ev_t *e)
     s_talk_view->stage = TALKV_FAILED;
     s_talk_view->reason = TALK_FAILED_THERE;
     xSemaphoreGive(s_lock);
+}
+
+/* What was asked of the turn in hand. One still in the queue is seen to when it is taken. */
+static void talk_asked(void)
+{
+    unsigned id = s_talk_id;
+    if (!s_talk || !id) return;
+    if (atomic_compare_exchange_strong(&s_stop_id, &id, 0)) talk_stop(s_talk);
+    id = s_talk_id;
+    if (atomic_compare_exchange_strong(&s_done_id, &id, 0)) talk_done(s_talk);
 }
 
 static void link_task(void *arg)
@@ -393,13 +426,10 @@ static void link_task(void *arg)
                 link_binary(s_link, (const uint8_t *)e.text, e.len);
             } else if (e.type == EV_TALK) {
                 talk_take(&e);
-            } else if (e.type == EV_TALK_STOP && s_talk) {
-                talk_stop(s_talk);
-            } else if (e.type == EV_TALK_DONE && s_talk) {
-                talk_done(s_talk);
             }
             free(e.text);
         }
+        talk_asked();       /* before any more of a recording is sent */
         link_tick(s_link, esp_timer_get_time() / 1000, s_can, has_address());
         if (s_watch_until_ms && esp_timer_get_time() / 1000 >= s_watch_until_ms) watch_end("10 s after connecting");
         sending = s_talk && talk_pump(s_talk);
@@ -432,14 +462,15 @@ void link_net_start(void)
     link_secrets_t *kept = heap_caps_calloc(1, sizeof *kept, MALLOC_CAP_SPIRAM);
     link_bricks_t *bricks = heap_caps_calloc(1, sizeof *bricks, MALLOC_CAP_SPIRAM);
     s_lock = xSemaphoreCreateMutex();
+    s_sound_lock = xSemaphoreCreateMutex();
     QueueHandle_t queue = xQueueCreate(16, sizeof(ev_t));
-    if (!s_link || !s_view || !s_talk_view || !s_in || !kept || !bricks || !s_lock || !queue) {
+    if (!s_link || !s_view || !s_talk_view || !s_in || !kept || !bricks || !s_lock || !s_sound_lock || !queue) {
         say("not enough memory for linking");
         give_back(kept, bricks, queue);
         return;
     }
     const link_io_t io = { .open = io_open, .close = io_close, .send = io_send, .send_binary = io_send_binary,
-                           .release = io_release, .keep_secrets = io_keep_secrets,
+                           .release = io_release, .unready = io_unready, .keep_secrets = io_keep_secrets,
                            .keep_bricks = io_keep_bricks, .keep_front = io_keep_front, .wipe = io_wipe, .note = io_note, .rng = io_rng };
     const load_t keys = load("keys", kept, sizeof *kept);
     if (keys == NOT_READ) {
@@ -490,47 +521,50 @@ bool link_net_view(linkview_t *out)
     return true;
 }
 
+static uint16_t s_last_talk;    /* the newest recording taken; the caller's task only */
+
 uint16_t link_net_talk(const uint8_t *file, size_t len, unsigned seconds)
 {
-    static uint16_t last;       /* the caller's task only */
     if (!s_queue || !s_running || !file || !len) return 0;
     uint8_t *copy = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
     if (!copy) return 0;
     memcpy(copy, file, len);
-    if (!++last) last = 1;
-    const ev_t e = { .type = EV_TALK, .gen = last, .len = (uint32_t)len, .requests = seconds, .text = (char *)copy };
+    uint16_t id = (uint16_t)(s_last_talk + 1);
+    if (!id) id = 1;
+    const ev_t e = { .type = EV_TALK, .gen = id, .len = (uint32_t)len, .requests = seconds, .text = (char *)copy };
     /* not post(): a recording that is not taken is wiped before it is let go */
     if (xQueueSend(s_queue, &e, pdMS_TO_TICKS(1000)) != pdTRUE) {
         memset(copy, 0, len);
         free(copy);
         return 0;
     }
-    return last;
+    return s_last_talk = id;
 }
 
 size_t link_net_talk_sound(uint16_t id, uint8_t *out, size_t cap)
 {
     if (!s_queue) return 0;
+    /* copied under a lock of its own: the screen waits on s_lock, and the link task takes this one
+       only when the sound is about to go */
+    xSemaphoreTake(s_sound_lock, portMAX_DELAY);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const size_t len = s_talk_sound && s_talk_view->id == id && s_talk_view->sound_ready && s_talk_view->sound_len <= cap
                            ? s_talk_view->sound_len : 0;
     xSemaphoreGive(s_lock);
-    /* Outside the lock, which the screen waits on: the sound is only written again for a new turn, and
-       only the caller's task starts one. */
     if (len) memcpy(out, s_talk_sound, len);
+    xSemaphoreGive(s_sound_lock);
     return len;
 }
 
-static void talk_event(ev_type_t type)
+void link_net_talk_stop(void)
 {
-    if (!s_queue || !s_running) return;
-    const ev_t e = { .type = (uint8_t)type };
-    post(&e);
+    if (s_running && s_last_talk) atomic_store(&s_stop_id, s_last_talk);
 }
 
-void link_net_talk_stop(void) { talk_event(EV_TALK_STOP); }
-
-void link_net_talk_done(void) { talk_event(EV_TALK_DONE); }
+void link_net_talk_done(void)
+{
+    if (s_running && s_last_talk) atomic_store(&s_done_id, s_last_talk);
+}
 
 bool link_net_talk_view(talkview_t *out)
 {

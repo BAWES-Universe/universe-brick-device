@@ -81,7 +81,8 @@ bool drain_summary(const drain_t *d, char *out, size_t cap)
     int end = -1;
     for (int i = (int)d->n - 1; i >= 0 && end < 0; i--)
         if (!(d->line[i].flags & DRAIN_CABLE) || (d->line[i].flags & DRAIN_PLUGGED)) end = i;
-    if (end < 1) return false;
+    /* the first line off the cable: nothing has been measured since it came out */
+    if (end < 1 || (d->line[end - 1].flags & DRAIN_CABLE)) return false;
     int from = end - 1;
     while (from > 0 && !(d->line[from].flags & DRAIN_PULLED) && !(d->line[from - 1].flags & DRAIN_CABLE)) from--;
     const drain_line_t *a = &d->line[from], *b = &d->line[end];

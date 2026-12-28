@@ -28,6 +28,7 @@ static const char *TAG = "audio";
 #define AMP_OFF_AFTER (3 * RATE)
 #define IDLE_POLL_MS 10
 #define REST_POLL_MS 100            /* closed: sound only comes with the screen, or waits this long */
+#define REOPEN_TRIES 50             /* of a speaker that does not come back, one every REST_POLL_MS */
 /* The codec's own level, 0 to 100 (85 is about -7 dB). Not heard on a real board yet: change it here. */
 #define CODEC_VOLUME 85
 #define TASK_STACK 6144      /* 6 KB until the board has shown how much the codec set-up uses */
@@ -121,15 +122,22 @@ static void audio_task(void *arg)
             esp_codec_dev_close(dev);
             s_parked = true;
             while (atomic_load(&s_park)) vTaskDelay(pdMS_TO_TICKS(IDLE_POLL_MS));
-            speaker_open(dev);
-            resting = false;
+            resting = !speaker_open(dev);       /* not back: closed below, and tried again */
+            if (resting) esp_codec_dev_close(dev);
             s_parked = false;
             continue;
         }
         const bool busy = sound_busy();
         if (resting && (busy || !atomic_load(&s_rest))) {
-            speaker_open(dev);
-            resting = false;
+            resting = !speaker_open(dev);
+            if (resting) {
+                /* nothing is taken from the mixer for a speaker that is not there */
+                esp_codec_dev_close(dev);
+                if (++failures >= REOPEN_TRIES) break;
+                vTaskDelay(pdMS_TO_TICKS(REST_POLL_MS));
+                continue;
+            }
+            failures = 0;
         }
         if (!amp_on && !busy) {
             if (!resting && atomic_load(&s_rest)) {
@@ -168,15 +176,13 @@ static void audio_task(void *arg)
             failures = 0;
         } else {
             vTaskDelay(pdMS_TO_TICKS(IDLE_POLL_MS));
-            if (++failures == 100) {
-                ESP_LOGE(TAG, "Speaker stopped taking sound");
-                amp(false);
-                s_ready = false;
-                vTaskDelete(NULL);
-                return;
-            }
+            if (++failures >= 100) break;
         }
     }
+    ESP_LOGE(TAG, "Speaker stopped taking sound");
+    amp(false);
+    s_ready = false;        /* last: from here on nothing takes from the mixer */
+    vTaskDelete(NULL);
 }
 
 void audio_start(void)

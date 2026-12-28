@@ -4,8 +4,13 @@
 #include <stdint.h>
 
 #include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 static atomic_int s_held;
+/* one start at a time: a second caller must not go on while the first is still setting the count going */
+static StaticSemaphore_t s_one_room;
+static SemaphoreHandle_t s_one;
 static atomic_size_t s_low = SIZE_MAX;  /* the lowest of the stretches that are over */
 
 size_t memwatch_window(void)
@@ -33,14 +38,16 @@ void memwatch_init(void)
 {
     /* what the low point was before this is not kept: that is the figure that misled */
     heap_caps_monitor_local_minimum_free_size_start();
+    s_one = xSemaphoreCreateMutexStatic(&s_one_room);
 }
 
 bool memwatch_start(void)
 {
-    if (atomic_fetch_add(&s_held, 1)) return true;
-    if (from_here()) return true;
-    atomic_fetch_sub(&s_held, 1);
-    return false;
+    xSemaphoreTake(s_one, portMAX_DELAY);
+    const bool good = atomic_fetch_add(&s_held, 1) || from_here();
+    if (!good) atomic_fetch_sub(&s_held, 1);
+    xSemaphoreGive(s_one);
+    return good;
 }
 
 void memwatch_stop(void)

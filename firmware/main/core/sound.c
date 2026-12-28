@@ -313,6 +313,15 @@ void sound_say_stop(void)
 }
 
 bool sound_say_active(void) { return atomic_load(&s_say_state) != SAY_IDLE; }
+
+void sound_say_drop(void)
+{
+    atomic_store(&s_say_r, atomic_load(&s_say_w));
+    atomic_store(&s_say_level, 0);
+    s_say_gain = s_say_squares = 0;
+    s_say_count = 0;
+    atomic_store(&s_say_state, SAY_IDLE);
+}
 unsigned sound_say_left(void) { return atomic_load(&s_say_w) - atomic_load(&s_say_r); }
 float sound_say_level(void) { return (float)atomic_load(&s_say_level) / 1000; }
 void sound_hush(bool on) { atomic_store(&s_hush, on); }
