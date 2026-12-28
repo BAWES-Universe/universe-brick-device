@@ -2,10 +2,14 @@
  * Waking, from made-up readings of the accelerometer: the board's motion and lift code is fed as the
  * board feeds it, and the screen code runs on what comes out. The tracks are models, not recordings.
  */
+#include "batch.h"
 #include "wake.h"
 
 typedef struct { float x, y, z; } v3_t;
 typedef v3_t (*wake_track_t)(float t);
+
+/* 600 ms when every reading was fetched at once; in batches it may be one batch later, no more */
+#define LIFT_WITHIN_MS (600 + MOTION_BATCH_MS)
 
 static struct {
     wake_track_t at;             /* NULL: no track, the tests set board.in by hand */
@@ -26,8 +30,11 @@ static void rig_feed(void)
 {
     if (!rig.at) return;
     const uint32_t now = pc_clock();
+    /* with the screen off the sensor keeps its readings, and they come several at once */
+    const bool dark = !power_draws(&ps.power);
+    if (dark && now - rig.fed < MOTION_BATCH_MS) return;
+    const uint32_t step = dark ? BATCH_SAMPLE_US / 1000 : MOTION_READ_AWAKE_MS;
     for (;;) {
-        const uint32_t step = power_draws(&ps.power) ? MOTION_READ_AWAKE_MS : MOTION_READ_ASLEEP_MS;
         if (now - rig.fed < step) break;
         rig.fed += step;
         v3_t a = rig.at((float)(rig.fed - rig.started) / 1000);
@@ -285,13 +292,13 @@ static void test_wake_tracks(void)
             }
             rig.at = NULL;
             if (early) ms = 0;
-            if (ms <= 600) good++;
+            if (ms <= LIFT_WITHIN_MS) good++;
             if (ms > slowest) slowest = ms;
         }
-        CHECK(good >= 9, "%s: lit within .6 s %d of 10, slowest %u ms", pocket ? "out of a pocket" : "off a table", good,
-              (unsigned)slowest);
-        printf("  lifted to look %s: lit within .6 s %d of 10, slowest %u ms after it came to rest\n",
-               pocket ? "out of a pocket" : "off a table", good, (unsigned)slowest);
+        CHECK(good >= 9, "%s: lit within %d ms %d of 10, slowest %u ms", pocket ? "out of a pocket" : "off a table",
+              LIFT_WITHIN_MS, good, (unsigned)slowest);
+        printf("  lifted to look %s: lit within %d ms %d of 10, slowest %u ms after it came to rest\n",
+               pocket ? "out of a pocket" : "off a table", LIFT_WITHIN_MS, good, (unsigned)slowest);
     }
     /* not knowing which way is up, a lift does nothing */
     look.from = 0, look.to = 45, look.lift_s = .6f;

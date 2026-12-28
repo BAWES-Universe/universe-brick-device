@@ -40,9 +40,30 @@ typedef struct {
     drain_line_t line[DRAIN_MOST];      /* oldest first */
 } drain_t;
 
+/*
+ * How often the chip woke for each line, in tenths a second of the time it was allowed to sleep.
+ * A list of its own, found by the line's time: a list of lines written by an earlier version, or
+ * read by one, stays as it is.
+ */
+#define DRAIN_RATES_MARK     0x4457
+#define DRAIN_NO_RATE        0xffff
+#define DRAIN_RATE_AFTER_MS  10000      /* less time than this allowed to sleep says nothing */
+
+typedef struct {
+    uint32_t at;
+    uint16_t tenths, spare;
+} drain_rate_t;
+
+typedef struct {
+    uint16_t mark, n;
+    drain_rate_t line[DRAIN_MOST];      /* oldest first */
+} drain_rates_t;
+
 /* What is being added up for the next line. Zeroed at the start. */
 typedef struct {
     uint32_t ms, lit_ms, slept_ms;
+    uint32_t sleepy_ms, wakes;
+    uint16_t rate;          /* of the line just added, or DRAIN_NO_RATE */
     bool started, cable;
     bool unsaved;           /* a line is waiting to be kept */
     uint32_t waited_ms;     /* since it was last tried */
@@ -51,6 +72,8 @@ typedef struct {
 typedef struct {
     uint32_t gap_ms;        /* since the last look */
     uint32_t slept_ms;      /* of it, asleep */
+    uint32_t wakes;         /* and how often it woke */
+    bool sleepy;            /* it is allowed to sleep */
     bool lit;
     bool cable;
     int percent;            /* -1: not known, and then nothing is written */
@@ -69,7 +92,15 @@ bool drain_step(drain_t *d, drain_run_t *run, const drain_in_t *in);
 /* After each look, with what drain_step said: true when the list is to be written now. A new line is,
    at once; one still unsaved is tried again every DRAIN_RETRY_MS. Clear "unsaved" once written. */
 bool drain_due(drain_run_t *run, bool added, uint32_t gap_ms);
-/* One line in words, for the log */
-void drain_words(const drain_line_t *l, char *out, size_t cap);
+/* The kept rates as read, as drain_open reads the lines. */
+bool drain_rates_open(drain_rates_t *r, size_t len);
+static inline size_t drain_rates_len(const drain_rates_t *r) { return offsetof(drain_rates_t, line) + r->n * sizeof r->line[0]; }
+void drain_rate_add(drain_rates_t *r, uint32_t at, uint16_t tenths);
+/* The rates noted while the kept ones could not be read go after them, as their lines do */
+void drain_rates_append(drain_rates_t *kept, const drain_rates_t *since);
+/* The newest rate noted for that time, or DRAIN_NO_RATE; r may be NULL. */
+uint16_t drain_rate_of(const drain_rates_t *r, uint32_t at);
+/* One line in words, for the log; tenths as drain_rate_of says */
+void drain_words(const drain_line_t *l, uint16_t tenths, char *out, size_t cap);
 /* The time since the cable last came out, in one sentence. False when there is nothing to say. */
 bool drain_summary(const drain_t *d, char *out, size_t cap);

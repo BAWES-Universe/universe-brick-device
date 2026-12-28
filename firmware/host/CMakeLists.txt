@@ -54,7 +54,7 @@ foreach(t brick_test brick_snap brick_speed brick_feel test_strips)
 endforeach()
 target_compile_options(brick PRIVATE -Wall -Wextra -Wshadow -Wno-unused-parameter)
 
-add_executable(test_nap test_nap.c ${MAIN}/core/nap.c ${MAIN}/core/drain.c)
+add_executable(test_nap test_nap.c ${MAIN}/core/nap.c ${MAIN}/core/drain.c ${MAIN}/core/batch.c)
 target_include_directories(test_nap PRIVATE ${MAIN}/core)
 target_compile_options(test_nap PRIVATE -Wall -Wextra -Wshadow)
 

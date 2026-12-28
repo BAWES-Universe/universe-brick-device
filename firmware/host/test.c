@@ -1024,11 +1024,19 @@ static void board_talk(const talkask_t *ask)
     voice.play += !!(ask->bits & TALKDO_PLAY);
 }
 
+/* as the Brick asks while it may sleep; 0 while it may not, which is every test but its own */
+static uint32_t s_dark_wait, s_dark_calls;
+static uint32_t board_dark(void)
+{
+    s_dark_calls++;
+    return s_dark_wait;
+}
+
 /* a freshly switched-on device */
 static void power_up(uint32_t seed_value)
 {
     static const screen_board_t hooks = { board_input, board_light, board_panel, board_note, board_micros, pc_strip,
-                                          pc_send, board_saves, NULL, NULL, board_talk };
+                                          pc_send, board_saves, NULL, NULL, board_talk, board_dark };
     if (ps.timer) {
         lv_timer_delete(ps.timer);
         lv_obj_delete(ps.touch);
@@ -1308,6 +1316,46 @@ static void press_power(uint32_t ms)
     board.in.power_button = true;
     pc_run(ms);
     board.in.power_button = false;
+}
+
+/* as the Brick asks while it may sleep: frames far apart, close again the moment something is on */
+static void test_dark_pace(void)
+{
+    power_up(1);
+    s_dark_wait = 200;
+    to_sleep();
+    pc_run(1000);
+    uint32_t n = s_dark_calls;
+    pc_run(2000);
+    n = s_dark_calls - n;
+    CHECK(n >= 9 && n <= 11, "%u frames in 2 s of dark", (unsigned)n);
+
+    board.in.button = true;         /* held: followed closely */
+    pc_run(250);
+    n = s_dark_calls;
+    board.in.button = false;
+    board.in.power_button = false;
+    CHECK(ps.power.state != POWER_ASLEEP, "a button did not wake it");
+
+    power_up(2);
+    to_sleep();
+    pc_run(1000);
+    /* a press that was caught for one frame only, as a level call catches a very short one */
+    n = s_dark_calls;
+    board.in.power_button = true;
+    while (s_dark_calls == n) pc_run(1);
+    pc_run(2);
+    board.in.power_button = false;
+    pc_run(800);
+    check_woke("a press seen in one frame");
+
+    power_up(3);
+    to_sleep();
+    pc_run(1000);
+    glass_tap(233, 233);
+    pc_run(900);
+    check_woke("a tap between far frames");
+    s_dark_wait = 0;
 }
 
 /* the key on its own: what counts as a press */
@@ -2617,6 +2665,7 @@ int main(void)
     test_apps_on_lvgl();
     test_power_button();
     test_put_off();
+    test_dark_pace();
     test_wake_tracks();
     test_night_on_screen();
     test_charge_reading();
