@@ -583,7 +583,7 @@ void world_step(world_t *w, float dt)
     if (w->p.on && w->p.edge == EDGE_WAIT && (w->p.edge_s += dt) >= EDGE_WAIT_S) edge_give(w);
     apps_step(w, dt);
     if (w->view != VIEW_HOME) {
-        if (w->b.away || w->b.held) {       /* coming back, it stands in its place */
+        if (w->b.away || w->b.held || w->b.gliding) {   /* coming back, it stands in its place */
             w->b.away = w->b.gliding = w->b.free = w->b.held = false;
             w->b.loose = w->b.thrown = 0;
             w->b.x = HOME_X;

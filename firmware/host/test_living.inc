@@ -206,6 +206,18 @@ static void test_living(void)
     living_run(&w, .05f);
     CHECK(fabsf(w.b.q) > .02f || w.pose.face != FACE_REST, "the waking tap was spent: q %.3f face %d", w.b.q, w.pose.face);
 
+    /* a poke is over when the finger lifts: it dozes off again after it */
+    living_run(&w, 40);
+    CHECK(w.living.asleep, "awake ever after a poke");
+
+    /* left gliding back to its place when the screen changed, it is in its place on coming back */
+    w = living_at(kuwait_utc(2026, 12, 24, 12, 0));
+    w.b.gliding = true;
+    w.b.x = HOME_X + 120;
+    world_go(&w, VIEW_APPS, SCREEN_C, SCREEN_C);
+    living_run(&w, .5f);
+    CHECK(!w.b.gliding && w.b.x == HOME_X, "still %d px out", (int)(w.b.x - HOME_X));
+
     /* never while the screen is in use, moving, playing or timing */
     w = living_at(kuwait_utc(2026, 12, 24, 23, 0));
     w.app.focus.run = true;

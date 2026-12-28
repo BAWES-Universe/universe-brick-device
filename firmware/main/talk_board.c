@@ -64,6 +64,7 @@ static int16_t *s_ring;
 static void *s_answer_mem;
 static answer_t *s_answer;
 static bool s_playing;
+static bool s_ring_owed;    /* the ring is not wiped yet: the mixer was still in it */
 static int64_t s_since;                     /* with no speaker, when "playing" began */
 
 static void memory(const char *when)
@@ -200,6 +201,14 @@ static void send(void)
 
 /* ------------------------------------------------------------ the answer */
 
+/* Until the mixer is done with the ring, it is owed: asked again while the task has nothing else. */
+static void wipe_ring(void)
+{
+    if (!audio_ready()) sound_say_drop();       /* nothing is left to finish it */
+    s_ring_owed = sound_say_active();
+    if (s_ring && !s_ring_owed) memset(s_ring, 0, RING * sizeof *s_ring);
+}
+
 static void wipe_answer(void)
 {
     if (s_sound_len) memset(s_sound, 0, s_sound_len);
@@ -208,8 +217,7 @@ static void wipe_answer(void)
     s_answer = NULL;
     /* the ring too, once the mixer is done with it */
     for (int i = 0; i < 20 && sound_say_active() && audio_ready(); i++) vTaskDelay(pdMS_TO_TICKS(5));
-    if (!audio_ready()) sound_say_drop();       /* nothing is left to finish it */
-    if (s_ring && !sound_say_active()) memset(s_ring, 0, RING * sizeof *s_ring);
+    wipe_ring();
 }
 
 static void quiet(void)
@@ -240,6 +248,7 @@ static void play(void)
     }
     s_since = esp_timer_get_time();
     s_playing = true;
+    s_ring_owed = false;        /* the ring is this answer's now, wiped when it ends */
     if (!audio_ready()) return;                 /* shown for as long as it would have taken */
     for (int i = 0; i < 10 && !s_answer; i++) {
         s_answer = answer_begin(s_answer_mem, s_sound, s_sound_len, SOUND_RATE);
@@ -329,10 +338,12 @@ static void voice_task(void *arg)
     (void)arg;
     for (;;) {
         talkask_t ask;
-        const TickType_t wait = s_listening ? 0 : s_playing ? pdMS_TO_TICKS(10) : portMAX_DELAY;
+        const TickType_t wait = s_listening ? 0 : s_playing ? pdMS_TO_TICKS(10)
+                                : s_ring_owed ? pdMS_TO_TICKS(100) : portMAX_DELAY;
         if (xQueueReceive(s_queue, &ask, wait) == pdTRUE) obey(&ask);
         else if (s_listening) hear();           /* waits for the microphones: this sets the pace */
         else if (s_playing) speak();
+        else if (s_ring_owed) wipe_ring();
     }
 }
 

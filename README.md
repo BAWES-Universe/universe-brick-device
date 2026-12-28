@@ -188,7 +188,7 @@ The first people to run this on their own boards will teach us the most. [Open a
 The movement, apps, sound, drawing and setup logic are plain C, so they run on a PC. After one `idf.py build` (which downloads LVGL), in the ESP-IDF terminal:
 
 ```sh
-cmake -S host -B build-host && cmake --build build-host -j
+cmake -S host -B build-host && cmake --build build-host -j     # test_sound also needs ffmpeg installed
 ./build-host/brick_test
 ./build-host/test_sound
 ./build-host/test_music

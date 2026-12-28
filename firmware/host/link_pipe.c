@@ -126,6 +126,7 @@ int main(void)
             const unsigned bits = (unsigned)strtoul(rest, &front, 10);
             link_request(&l, bits, (unsigned)strtoul(front, NULL, 10));
         } else if (!strcmp(line, "restart")) {
+            talk_forget(&talk);     /* lets go of a recording it still has */
             link_init(&l, &io, "Brick with a round screen", "0.6.0", has_s ? &nv_s : NULL, has_b ? &nv_b : NULL, nv_front);
             link_set_talk(&l, &talk, answer_sound, sizeof answer_sound);
         } else if (!strcmp(line, "talk")) {

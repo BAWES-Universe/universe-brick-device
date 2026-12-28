@@ -1440,6 +1440,17 @@ static void test_talk_calls_off(void)
     world_set_talk(&w, &gone);
     world_take_talk(&w, &ask);
     CHECK(w.talk.stage == TALKUI_OFF && (ask.bits & TALKDO_QUIET), "the voice went on: %d", ask.bits);
+
+    /* and an answer never said to have played out is quieted as the screen gives up on it */
+    static const talkview_t heard = { .id = 5, .stage = TALKV_ANSWER, .sound_ready = true };
+    w.talk.stage = TALKUI_ANSWER;
+    w.talk.turn = 5;
+    w.talk.played_asked = true;
+    w.talk.began = w.now - 101;
+    const talkin_t still = { .view = &heard };
+    world_set_talk(&w, &still);
+    world_take_talk(&w, &ask);
+    CHECK((ask.bits & (TALKDO_QUIET | TALKDO_DONE)) == (TALKDO_QUIET | TALKDO_DONE), "left playing: %d", ask.bits);
 }
 
 /* a caption far longer than a screen keeps to its width to the very end */
@@ -2222,7 +2233,7 @@ static void test_visit_log(void)
                                    &part[3][0], &part[3][1], &part[4][0], &part[4][1], &saves, &longest) : 0;
     unsigned sum = 0;
     for (int i = 0; i < 5; i++) sum += part[i][0] * 10 + part[i][1];
-    CHECK(more == 12 && sum + 2 >= worst * 10 && saves == 3 && longest == 31, "parts %u of %u ms, %u saves: %s", sum,
+    CHECK(more == 12 && sum + 2 >= worst * 10 && sum <= worst * 10 + 10 && saves == 3 && longest == 31, "parts %u of %u ms, %u saves: %s", sum,
           worst, saves, said.visit);
     music_pause();
     /* a screen that stood still says nothing */

@@ -275,6 +275,7 @@ void world_set_talk(world_t *w, const talkin_t *in)
             l->ask |= TALKDO_QUIET;     /* no voice goes on behind a closed screen */
             off(w);
         } else if (l->played_asked) {
+            if (in->played != l->turn && t >= PLAY_WAIT_S) l->ask |= TALKDO_QUIET;     /* still going, maybe */
             if (in->played == l->turn || t >= PLAY_WAIT_S) finish(w);
         } else if (v->sound_ready) {
             l->ask |= TALKDO_PLAY;

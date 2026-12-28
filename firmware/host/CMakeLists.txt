@@ -33,7 +33,7 @@ endif()
 set(OPUS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../managed_components/78__esp-opus)
 if(EXISTS ${OPUS_DIR})
   file(GLOB OPUS_SRC ${OPUS_DIR}/celt/*.c ${OPUS_DIR}/silk/*.c ${OPUS_DIR}/silk/fixed/*.c)
-  list(FILTER OPUS_SRC EXCLUDE REGEX "demo|compare")
+  list(FILTER OPUS_SRC EXCLUDE REGEX "(demo|compare)[^/]*$")     # the file's name, not the folders above it
   foreach(f opus opus_decoder opus_encoder extensions repacketizer)
     list(APPEND OPUS_SRC ${OPUS_DIR}/src/${f}.c)
   endforeach()

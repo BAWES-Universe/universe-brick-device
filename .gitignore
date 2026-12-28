@@ -1,6 +1,7 @@
 # build output
 build/
 build-host/
+node_modules/
 managed_components/
 sdkconfig
 sdkconfig.old

@@ -6,6 +6,7 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:?build directory}
 mkdir -p "$out/certs"
+out=$(cd "$out" && pwd)          # CMake would read a relative one from the project's folder
 python3 -I "$here/make_certs.py" "$out/certs"
 (cd "$out/certs" && python "$IDF_PATH/components/mbedtls/esp_crt_bundle/gen_crt_bundle.py" --input root.pem -q && mv x509_crt_bundle test_bundle)
 defaults="$here/../../sdkconfig.defaults;$here/sdkconfig.emu"

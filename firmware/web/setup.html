@@ -335,7 +335,15 @@ async function connect(){
   timer=setTimeout(watch,900)}
 
 function finish(){clearTimeout(timer);
-  if(st.saved==='yes'){st.phase=3;render();timer=setTimeout(()=>go('done'),700)}else go('done')}
+  const end=()=>{go('done');if(st.saved!=='yes')timer=setTimeout(()=>recheck(30),2000)};
+  if(st.saved==='yes'){st.phase=3;render();timer=setTimeout(end,700)}else end()}
+
+/* not heard to be saved: the Brick goes on trying, so the page goes on asking for a while */
+async function recheck(left){const mine=timer;let j=null;
+  try{j=await ask('/status')}catch(e){}
+  if(mine!==timer||st.step!=='done')return;
+  if(j&&j.stage==='done'&&(j.by===me)===st.ours&&j.saved==='yes'){st.saved='yes';render();return}
+  if(left>1)timer=setTimeout(()=>recheck(left-1),2000)}
 
 async function watch(){
   let j;
@@ -360,8 +368,10 @@ async function cities(tries){
     st.cities=j.list.map(c=>({n:c[0],name:c[1],land:c.length>2?c[2]:TOWN,ground:c.length>3?c[3]:GRASS}));
     const mine=st.cities.find(c=>c.n===j.mine),of=st.cities.find(c=>c.n===j.zone);
     if(of)st.unlisted={...of,n:0};
-    if(mine&&!chosen){st.city=mine;paint(mine)}
-    cityButton()}
+    /* sent already: what was sent stands, and with no city sent the Brick uses the time zone's */
+    if(['join','done'].includes(st.step)){if(of&&!st.city.n){st.city=st.unlisted;paint(st.city)}}
+    else if(mine&&!chosen){st.city=mine;paint(mine)}
+    if(st.step==='done')render();else cityButton()}
   catch(e){if(tries<3)setTimeout(()=>cities(tries+1),1500)}}
 
 $('city').onclick=()=>{st.from=st.step;go('city')};

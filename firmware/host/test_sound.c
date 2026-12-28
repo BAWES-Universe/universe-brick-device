@@ -399,6 +399,7 @@ static void test_answer(const char *dir)
     const size_t len = p ? fread(mp3, 1, sizeof mp3, p) : 0;
     if (p) pclose(p);
     CHECK(len > 8000, "ffmpeg made %zu bytes", len);
+    if (len <= 8000) return;        /* nothing to decode */
     void *mem = malloc(answer_size());
 
     sound_reset();

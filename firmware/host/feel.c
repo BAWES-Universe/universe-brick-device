@@ -109,7 +109,11 @@ static void frames(float seconds, track_t at) { for (int i = 0; i < (int)(second
 static void start(void)
 {
     motion_init(&s_m);
+#ifdef FEEL_SCENES       /* an older tree, from before the scenes went */
+    world_init(&s_w, (scene_t)0, 0, 11);
+#else
     world_init(&s_w, 0, 11);
+#endif
     s_now = s_read = 0;
 }
 static void mark(void) { s_far = s_fast = s_back = 0, s_stars = 0, s_dizzy = false; }

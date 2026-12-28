@@ -112,7 +112,7 @@ void life_wake(world_t *w)
 /* what it never dozes off during */
 static bool stirred(const world_t *w)
 {
-    return w->p.on || w->b.free || w->b.held || w->b.grab || w->in_hand || w->dizzy > 0
+    return w->p.on || w->b.free || w->b.held || w->in_hand || w->dizzy > 0
            || fabsf(w->tilt_x) > .25f || fabsf(w->tilt_y) > .25f || w->view != VIEW_HOME || music_playing()
            || w->app.focus.run;
 }

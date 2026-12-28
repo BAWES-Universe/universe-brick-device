@@ -28,7 +28,8 @@
   redirects), `core/clock.c` with `core/zones.h` (`tools/gen_zones.py`), `core/netview.c` and `core/draw_net.c`
   (the screens), `net.c` (the radio, the only place that uses it), `setup_page.c` (serves the page). Tests: `host/test_net.c`.
 - The page on the phone is `web/setup.html`. After changing it: `python3 tools/pack_page.py` (writes
-  `main/setup_page_data.h`, gzipped), then `node tools/test_page.js` (the page in a browser against a made-up Brick).
+  `main/setup_page_data.h`, gzipped), then `node tools/test_page.js` (the page in a browser against a made-up Brick; once before it,
+  `npm install --no-save playwright` and `npx playwright install chromium`).
   `tools/pack_page.py --check` says whether the packed page is up to date. Its heading font is Rubik Bold, cut to the
   Latin letters by `tools/gen_font.py` (SIL Open Font License, `web/OFL.txt`).
 - Linking: `core/link.c` (what the Brick says to a server and what it keeps), `core/link_crypto.c`,

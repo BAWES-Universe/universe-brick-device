@@ -40,7 +40,10 @@ const server = http.createServer((req, res) => {
     return res.end(PAGE);
   }
   if (url.pathname === '/networks') return json(brick.nets ? { ready: true, list: brick.nets } : { ready: false, list: [] });
-  if (url.pathname === '/cities') return json({ mine: brick.mine, zone: brick.zone ?? brick.mine, list: CITIES });
+  if (url.pathname === '/cities') {
+    const reply = () => json({ mine: brick.mine, zone: brick.zone ?? brick.mine, list: CITIES });
+    return setTimeout(reply, brick.citiesDelay || 0);
+  }
   if (url.pathname === '/scan') { brick.scans++; return json({ ok: true }); }
   if (url.pathname === '/connect') {
     let body = '';
@@ -217,6 +220,19 @@ const check = (ok, what) => { checks++; if (!ok) { failed++; console.log('FAILED
   check(await waitTitle(page, 'Your Brick is connected'), 'not saved: no end');
   check((await page.textContent('#view')).includes('couldn’t save'), 'a failed save is not told');
   await look(page, 'not-saved');
+  brick.saved = 'yes';      /* the Brick's next try at saving took */
+  check(await page.waitForFunction(() => !document.querySelector('#view').textContent.includes('couldn’t save'), null,
+    { timeout: 15000 }).then(() => true, () => false), 'a later save is not told');
+  await page.context().close();
+
+  /* the cities answer only after Connect: the city named is the one the Brick will use */
+  reset({ mine: numberOf('Tokyo'), zone: numberOf('Kuwait City'), citiesDelay: 1500 });
+  page = await open();
+  await join(page);
+  check(await waitTitle(page, 'Your Brick is connected'), 'late cities: no end');
+  const told = await page.textContent('#view');
+  check(brick.sent[0].form.city === '0' && told.includes('Kuwait City') && !told.includes('Tokyo'),
+    'a late city list: ' + brick.sent[0].form.city + ' sent, told ' + told);
   await page.context().close();
 
   /* the request that never arrived, an answer that did not, setup closed, the phone lost */
