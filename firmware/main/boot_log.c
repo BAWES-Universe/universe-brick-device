@@ -61,7 +61,7 @@ static void older_load(nvs_handle_t h)
     if (settled(err)) {
         drain_open(theirs, err == ESP_OK ? len : 0);
         s_older_read = true;
-        if (theirs->n) {                    /* said as well: it may have run again */
+        if (theirs->n) {
             s_older = theirs;
             return;
         }
@@ -70,7 +70,7 @@ static void older_load(nvs_handle_t h)
 }
 
 /* The kept history goes in front of what has been noted since the start. Until it has been read nothing
-   is written over it. */
+   is written over it. An earlier version's list is not copied into it: it is shown as it is. */
 static void drain_load(nvs_handle_t h)
 {
     older_load(h);
@@ -79,10 +79,8 @@ static void drain_load(nvs_handle_t h)
     if (!kept) return;
     size_t len = sizeof *kept;
     const esp_err_t err = nvs_get_blob(h, KEY_BATTERY, kept, &len);
-    const bool first = err == ESP_ERR_NVS_NOT_FOUND;        /* no list of this version yet */
-    if (settled(err) && (!first || s_older_read)) {
+    if (settled(err)) {
         drain_open(kept, err == ESP_OK ? len : 0);
-        if (first && s_older) drain_append(kept, s_older);  /* this one begins from that one */
         drain_append(kept, s_drain);
         memcpy(s_drain, kept, sizeof *kept);
         s_drain_read = true;
