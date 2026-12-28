@@ -166,7 +166,7 @@ static void saved_load(void)
     if (noted == ESP_OK && chosen_for != city_for(&s_saved)) s_saved.city = 0;
     nvs_close(h);
     /* Such a city is noted now, so that a network changed later by an older version drops it too. */
-    if (noted == ESP_ERR_NVS_NOT_FOUND && s_saved.city && s_saved.ssid[0] && s_saved.zone[0]
+    if (noted == ESP_ERR_NVS_NOT_FOUND && s_saved.city && s_saved.ssid[0]
         && nvs_open(NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
         if (nvs_set_u32(h, "cityfor", city_for(&s_saved)) == ESP_OK) nvs_commit(h);
         nvs_close(h);
