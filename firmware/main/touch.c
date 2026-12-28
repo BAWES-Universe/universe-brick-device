@@ -24,6 +24,7 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static touch_latch_t s_latch;
 static atomic_bool s_several;
 static atomic_bool s_napping;
+static void (*s_on_news)(void);
 
 static void IRAM_ATTR chip_calls(esp_lcd_touch_handle_t chip)
 {
@@ -34,7 +35,7 @@ static void IRAM_ATTR chip_calls(esp_lcd_touch_handle_t chip)
 
 static void touch_task(void *arg)
 {
-    bool retry = false, following = false;
+    bool retry = false, following = false, was_down = false;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, retry ? pdMS_TO_TICKS(RETRY_MS) : portMAX_DELAY);
         esp_lcd_touch_point_data_t point[2] = {0};
@@ -53,6 +54,10 @@ static void touch_task(void *arg)
         const bool news = touch_latch_waiting(&s_latch);
         taskEXIT_CRITICAL(&s_mux);
         if (news) esp_lv_adapter_touch_notify_interrupt(s_indev);
+        const bool down = err == ESP_OK ? n > 0 : was_down;
+        /* the screen task looks seldom while the chip may sleep: a tap must not wait for it */
+        if (down != was_down && atomic_load(&s_napping) && s_on_news) s_on_news();
+        was_down = down;
         vTaskDelay(pdMS_TO_TICKS(GAP_MS));
     }
 }
@@ -97,6 +102,8 @@ void IRAM_ATTR touch_woke(bool by_pin)
 }
 
 lv_indev_t *touch_indev(void) { return s_indev; }
+
+void touch_on_news(void (*call)(void)) { s_on_news = call; }
 
 bool touch_several(void) { return atomic_exchange(&s_several, false); }
 

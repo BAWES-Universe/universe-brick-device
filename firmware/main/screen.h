@@ -60,6 +60,10 @@ typedef struct {
     void (*wait_until)(int64_t us);
     /* Hold to talk, every frame, asleep or not: what is asked of the board's voice. */
     void (*talk)(const talkask_t *ask);
+    /* At the start of each frame while the screen sleeps: does what the board's own timers do while
+       it is lit (the finger is read, the main task is answered). Returns how long the screen may
+       wait for its next frame if nothing is going on, or 0 for SCREEN_ASLEEP_FRAME_MS. */
+    uint32_t (*dark)(void);
 } screen_board_t;
 
 /* what the last frame cost, part by part */

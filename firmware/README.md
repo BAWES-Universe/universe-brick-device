@@ -38,6 +38,8 @@
   `host/link_pipe.c` runs the same code line by line, for a script to put in front of a test server with a test
   account.
 - Battery: `sleeper.c` lets the chip sleep only with the screen off and no cable (`core/nap.c`, `core/drain.c`,
-  tests in `host/test_nap.c`).
+  tests in `host/test_nap.c`). While it may sleep, the motion sensor saves its readings and they are fetched in
+  batches (`imu_batch.c`, `core/batch.c`). A battery line in the log says how often the chip woke, when it was
+  allowed to sleep for long enough to tell.
 - `core/qrcodegen.c` is Project Nayuki's QR Code generator 1.8.0 (MIT licence, in the file).
 - The saved Wi-Fi password is kept in `nvs` in plain form.

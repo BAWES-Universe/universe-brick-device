@@ -17,7 +17,10 @@
 #define DRAIN_LOW_MS      (5 * 60 * 1000)   /* closer together near the end */
 #define DRAIN_LOW_PERCENT 10
 #define DRAIN_RETRY_MS    (60 * 1000)       /* a line that could not be kept is tried again */
-#define DRAIN_MARK        0x4452            /* the kept bytes are this list */
+#define DRAIN_MARK        0x4453            /* the kept bytes are this list */
+#define DRAIN_OLD_MARK    0x4452            /* as 0.9.20 and before kept it: lines of eight bytes, no rate */
+#define DRAIN_NO_RATE     0xffff
+#define DRAIN_RATE_AFTER_MS 10000           /* less time than this allowed to sleep says nothing */
 
 enum {                  /* why a line was written; the flags of drain_line_t */
     DRAIN_START = 1,    /* the first after a start */
@@ -33,6 +36,8 @@ typedef struct {
     uint8_t lit;        /* percent of the time since the line before with the screen lit */
     uint8_t slept;      /* and with the chip asleep */
     uint8_t flags;
+    uint16_t rate;      /* wakes, in tenths a second of the time it was allowed to sleep, or DRAIN_NO_RATE */
+    uint16_t spare;
 } drain_line_t;
 
 typedef struct {
@@ -43,6 +48,7 @@ typedef struct {
 /* What is being added up for the next line. Zeroed at the start. */
 typedef struct {
     uint32_t ms, lit_ms, slept_ms;
+    uint32_t sleepy_ms, wakes;
     bool started, cable;
     bool unsaved;           /* a line is waiting to be kept */
     uint32_t waited_ms;     /* since it was last tried */
@@ -51,6 +57,8 @@ typedef struct {
 typedef struct {
     uint32_t gap_ms;        /* since the last look */
     uint32_t slept_ms;      /* of it, asleep */
+    uint32_t sleepy_ms;     /* of it, allowed to sleep */
+    uint32_t wakes;         /* and how often it woke in that time */
     bool lit;
     bool cable;
     int percent;            /* -1: not known, and then nothing is written */
@@ -58,7 +66,8 @@ typedef struct {
     bool time_known;
 } drain_in_t;
 
-/* The kept bytes as read: false, and an empty list, when they are not one. */
+/* The kept bytes as read, an earlier version's included (it is turned into this one): false, and an
+   empty list, when they are neither. */
 bool drain_open(drain_t *d, size_t len);
 /* The lines noted while the kept list could not be read go after it */
 void drain_append(drain_t *kept, const drain_t *since);

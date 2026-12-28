@@ -22,7 +22,6 @@ static const char *TAG = "songs";
 #define TASK_STACK 8192
 #define TASK_PRIORITY 4             /* below the screen (6): the ring is deep enough to wait */
 #define IDLE_MS 10
-#define IDLE_ASLEEP_MS 200      /* the chip may sleep: no song is playing */
 
 static const esp_partition_t *s_part;
 static player_t *s_player;
@@ -71,7 +70,7 @@ static void decode_task(void *arg)
             atomic_fetch_add(&s_frames, 1);
         }
         s_stack_spare = (unsigned)uxTaskGetStackHighWaterMark(NULL);
-        if (did == PLAYER_IDLE) vTaskDelay(pdMS_TO_TICKS(sleeper_sleepy() ? IDLE_ASLEEP_MS : IDLE_MS));
+        if (did == PLAYER_IDLE) vTaskDelay(sleeper_sleepy() ? sleeper_beat(NAP_BEAT_MS) : pdMS_TO_TICKS(IDLE_MS));
         else if (++pieces % 8 == 0) vTaskDelay(1);     /* let others in while checking or filling up */
     }
 }

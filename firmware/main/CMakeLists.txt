@@ -16,7 +16,7 @@ idf_component_register(SRCS "main.c" ${measure_src} "talk_board.c" "core/voice.c
                             "core/setup.c" "core/portal.c" "core/clock.c" "core/netview.c" "core/draw_net.c"
                             "core/qrcodegen.c" "net.c" "setup_page.c"
                             "core/link.c" "core/talk.c" "core/link_crypto.c" "core/linkview.c" "core/draw_link.c" "link_net.c"
-                            "touch.c" "core/touch_latch.c" "core/keep.c" "core/te.c" "core/living.c" "core/life.c" "core/city.c" "core/weather.c" "core/carry.c" "core/restarts.c" "boot_log.c" "sleeper.c" "core/nap.c" "core/drain.c" "weather_net.c" "memwatch.c"
+                            "touch.c" "core/touch_latch.c" "core/keep.c" "core/te.c" "core/living.c" "core/life.c" "core/city.c" "core/weather.c" "core/carry.c" "core/restarts.c" "boot_log.c" "sleeper.c" "core/nap.c" "core/drain.c" "core/batch.c" "imu_batch.c" "weather_net.c" "memwatch.c"
                        INCLUDE_DIRS "." "core" ${measure_inc}
                        LDFRAGMENTS ${hot_ld}
                        PRIV_REQUIRES nvs_flash esp_timer esp_partition esp_pm esp_driver_gpio esp_driver_i2s

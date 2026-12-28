@@ -31,7 +31,7 @@
 #define SOCKET_STACK 7168           /* the secure connection is made on the socket's own task */
 #define TASK_PRIORITY 3             /* below the screen */
 #define TICK_MS 100
-#define TICK_ASLEEP_MS 500      /* the chip may sleep: nothing is connected */
+#define TICK_ASLEEP_MS 400      /* the chip may sleep: nothing is connected. A multiple of the beat. */
 #define SEND_WAIT_MS 5000
 #define WATCH_AFTER_MS 10000        /* how long after connecting the low point is still watched */
 #define NAMESPACE "link"
@@ -412,7 +412,7 @@ static void link_task(void *arg)
     for (;;) {
         ev_t e;
         /* a recording on its way goes a piece at a time, with what arrives heard in between */
-        if (xQueueReceive(s_queue, &e, sending ? 0 : pdMS_TO_TICKS(sleeper_sleepy() ? TICK_ASLEEP_MS : TICK_MS)) == pdTRUE) {
+        if (xQueueReceive(s_queue, &e, sending ? 0 : sleeper_sleepy() ? sleeper_beat(TICK_ASLEEP_MS) : pdMS_TO_TICKS(TICK_MS)) == pdTRUE) {
             const bool current = e.gen == (uint16_t)s_gen;
             if (e.type == EV_OPENED && current) {
                 memory("connected");

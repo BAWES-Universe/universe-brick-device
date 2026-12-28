@@ -22,6 +22,7 @@ typedef int esp_err_t;
 #define heap_caps_malloc(n, c) malloc(n)
 #define heap_caps_calloc(n, m, c) calloc(n, m)
 #define heap_caps_get_free_size(c) ((size_t)100000)
+#define heap_caps_get_largest_free_block(c) ((size_t)50000)
 
 extern char fake_log[4096];
 #define ESP_LOGI(tag, ...) do { size_t n_ = strlen(fake_log); \

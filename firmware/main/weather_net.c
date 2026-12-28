@@ -99,9 +99,11 @@ static void fetch(void)
     const int status = esp_http_client_get_status_code(http);
     const bool whole = err == ESP_OK && esp_http_client_is_complete_data_received(http);
     esp_http_client_cleanup(http);
-    ESP_LOGI("weather", "memory: internal free %u before, %u after, lowest %s %u, task stack to spare %u, took %u ms",
+    ESP_LOGI("weather", "memory: internal free %u before, %u after, lowest %s %u, largest free piece %u, "
+             "task stack to spare %u, took %u ms",
              before, internal_free(), watched ? "while reading" : "since start",
              (unsigned)(watched ? memwatch_window() : memwatch_lowest()),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
              (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)((esp_timer_get_time() - began) / 1000));
     if (watched) memwatch_stop();
     if (whole && status == 200 && !s_in_bad && weather_made(s_in, s_in_len)) {

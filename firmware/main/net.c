@@ -43,6 +43,7 @@
 #include "portal.h"
 #include "setup.h"
 #include "setup_page.h"
+#include "sleeper.h"
 #include "weather_net.h"
 #include "memwatch.h"
 
@@ -249,6 +250,8 @@ static bool radio_init(void)
     if (s_inited) return true;
     quiet_logs();
     esp_err_t err = esp_netif_init();
+    /* the network stack's timers run from this moment, once a second: the beat goes where they are */
+    sleeper_phase((uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS));
     if (err == ESP_OK) {
         err = esp_event_loop_create_default();
         if (err == ESP_ERR_INVALID_STATE) err = ESP_OK;     /* somebody made it already */
@@ -958,7 +961,7 @@ static void net_task(void *arg)
     int64_t last = now_ms();
     for (;;) {
         msg_t m;
-        if (xQueueReceive(s_queue, &m, pdMS_TO_TICKS(s_asleep ? TICK_ASLEEP_MS : TICK_MS)) == pdTRUE) handle(&m);
+        if (xQueueReceive(s_queue, &m, s_asleep ? sleeper_beat(TICK_ASLEEP_MS) : pdMS_TO_TICKS(TICK_MS)) == pdTRUE) handle(&m);
         else check_still_joined();      /* only when nothing is waiting to be read */
         sleep_radio(atomic_load(&s_want_asleep));
         dns_serve();

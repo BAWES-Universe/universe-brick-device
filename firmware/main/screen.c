@@ -333,6 +333,9 @@ static void frame(lv_timer_t *timer)
         }
     }
 
+    /* asleep and left alone, frames are far apart: the finger is read as part of one */
+    const uint32_t wait = s->power.state == POWER_ASLEEP && s->board.dark ? s->board.dark() : 0;
+
     screen_in_t in = { .seconds = (double)s->clock_ms / 1000.0 };
     if (s->board.input) s->board.input(&in);
     world_set_talk(s->world, &in.talk);
@@ -527,6 +530,14 @@ static void frame(lv_timer_t *timer)
     if (s->finger_down || world_moving_fast(s->world)) s->lively = true;
     s->frames++;
     if (gap > s->worst_ms && was != POWER_ASLEEP) s->worst_ms = gap;
+
+    if (s->power.state == POWER_ASLEEP) {
+        /* a finger that may be tapping, a button being timed, a wake on its way: these are followed
+           closely; with nothing going on the next frame waits as long as the board says */
+        const bool busy = (s->finger_down && s->finger_still_ms < FINGER_STILL_MS) || in.button
+                          || (in.power_button && !s->key.deaf) || s->power.wake_wanted;
+        lv_timer_set_period(s->timer, wait && !busy ? wait : SCREEN_ASLEEP_FRAME_MS);
+    }
 }
 
 void screen_start(screen_t *s, lv_obj_t *parent, world_t *w, render_t *r, const screen_board_t *board)

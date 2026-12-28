@@ -28,6 +28,8 @@
 #include "qmi8658.h"
 
 #include "audio.h"
+#include "batch.h"
+#include "imu_batch.h"
 #include "boot_log.h"
 #include "sleeper.h"
 #include "keep.h"
@@ -102,6 +104,43 @@ static atomic_bool s_in_hand;
 static atomic_bool s_asleep;               /* the screen is off: read the sensor less often */
 static atomic_bool s_put_off;              /* and by the power button: movement cannot light it */
 
+static TaskHandle_t s_motion_task;         /* told when the screen lights, not to wait out a sleepy look */
+static void screen_poke(void);
+
+/* One reading, in g, dt seconds after the one before. True when it completed a lift. */
+static bool motion_take(motion_t *motion, wake_t *wake, float x, float y, float z, float dt)
+{
+    if (motion_feed(motion, x, y, z, dt)) s_shaken = true;
+    if (motion->moving) s_moved = true;
+    const int lift = wake_feed(wake, x, y, z, dt);
+    if (lift) s_lift = lift;
+    s_jolted = wake_jolted(wake);
+    s_tilt_x = (int)(motion->tilt_x * 1000);
+    s_tilt_y = (int)(motion->tilt_y * 1000);
+    s_gravity_x = (int)(motion->gravity_x * 1000);
+    s_gravity_y = (int)(motion->gravity_y * 1000);
+    s_in_hand = motion->in_hand;
+    s_raw_x = (int)(x * 1000);
+    s_raw_y = (int)(y * 1000);
+    s_raw_z = (int)(z * 1000);
+    s_face_z = (int)(motion->face_z * 1000);
+    return lift != 0;
+}
+
+static void motion_lost(void)
+{
+    ESP_LOGW(TAG, "Motion sensor stopped answering");
+    s_tilt_x = 0;
+    s_tilt_y = 0;
+    s_gravity_x = 0;
+    s_gravity_y = 0;
+    s_in_hand = false;
+    s_face_z = 0;
+}
+
+#define BATCH_TRIES 5           /* batches in a row that bring nothing, and they are given up */
+#define BATCH_ORDER_TRIES 25    /* more for telling the byte order, which wants a moment of stillness */
+
 /* Runs on its own, so a missing or stuck sensor never holds up the screen. */
 static void motion_task(void *arg)
 {
@@ -118,7 +157,7 @@ static void motion_task(void *arg)
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Motion sensor did not start (%s): no tilt or shake", esp_err_to_name(err));
-        vTaskDelete(NULL);
+        vTaskSuspend(NULL);     /* not deleted: the screen still notifies this handle as it lights */
         return;
     }
     motion_init(&motion);
@@ -130,21 +169,67 @@ static void motion_task(void *arg)
     int64_t last = esp_timer_get_time();
     int failures = 0;
     bool slept = false;
+    /* while the chip may sleep, the sensor keeps its own readings and they are fetched in batches */
+    bool batching = false, no_batch = false;
+    bool unrestored = false;    /* the sensor did not take its usual way of reading back */
+    int order = -1, empty = 0, unsure = 0;
     for (;;) {
-        /* put off and asleep, movement lights nothing: a look now and then keeps "on its face" right */
-        vTaskDelay(pdMS_TO_TICKS(!s_asleep ? MOTION_READ_AWAKE_MS
-                                 : s_put_off && sleeper_sleepy() ? MOTION_READ_OFF_MS : MOTION_READ_ASLEEP_MS));
-        float x, y, z;
-        if (qmi8658_read_accel(&imu, &x, &y, &z) != ESP_OK) {
-            if (++failures == 100) {
-                ESP_LOGW(TAG, "Motion sensor stopped answering");
-                s_tilt_x = 0;
-                s_tilt_y = 0;
-                s_gravity_x = 0;
-                s_gravity_y = 0;
-                s_in_hand = false;
-                s_face_z = 0;
+        const bool want = !no_batch && s_asleep && sleeper_sleepy();
+        if (want != batching) {
+            if (want && imu_batch_start(&imu)) {
+                batching = true;
+                unrestored = false;
+                last = esp_timer_get_time();
+            } else {
+                unrestored = !imu_batch_stop(&imu);
+                if (unrestored) ESP_LOGW(TAG, "Motion sensor did not take its usual rate back");
+                if (want) {
+                    no_batch = true;
+                    ESP_LOGW(TAG, "Motion batches did not start: read one at a time");
+                }
+                batching = false;
+                last = esp_timer_get_time();    /* what the batches brought is already counted */
             }
+        }
+        if (batching) {
+            static uint8_t bytes[BATCH_MOST * BATCH_BYTES];
+            static batch_raw_t got[BATCH_MOST];
+            /* put off, movement lights nothing: less often still keeps "on its face" right */
+            ulTaskNotifyTake(pdTRUE, sleeper_beat(s_put_off ? MOTION_BATCH_OFF_MS : MOTION_BATCH_MS));
+            if (!s_asleep || !sleeper_sleepy()) continue;
+            const int len = imu_batch_read(&imu, bytes, sizeof bytes);
+            const int64_t now = esp_timer_get_time();
+            if (order < 0 && len >= BATCH_BYTES) {
+                int16_t x, y, z;
+                if (imu_batch_now(&imu, &x, &y, &z))
+                    order = batch_order(bytes + len - BATCH_BYTES, (batch_raw_t){ x, y, z });
+            }
+            if (len <= 0 || order < 0) {
+                if (len <= 0 ? ++empty >= BATCH_TRIES : ++unsure >= BATCH_ORDER_TRIES) {
+                    no_batch = true;
+                    ESP_LOGW(TAG, "Motion batches cannot be used: read one at a time");
+                }
+                continue;
+            }
+            empty = 0;
+            const int n = batch_parse(bytes, (size_t)len, order, got, BATCH_MOST);
+            const float dt = batch_spacing((uint32_t)(now - last), n);
+            last = now;
+            slept = true;
+            bool lifted = false;
+            for (int i = 0; i < n; i++)     /* 8 g range: 4096 to the g */
+                lifted |= motion_take(&motion, &wake, (float)got[i].x / 4096, (float)got[i].y / 4096,
+                                      (float)got[i].z / 4096, dt);
+            if (lifted) screen_poke();
+            continue;
+        }
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(!s_asleep ? MOTION_READ_AWAKE_MS
+                                               : s_put_off && sleeper_sleepy() ? MOTION_READ_OFF_MS
+                                               : MOTION_READ_ASLEEP_MS));
+        float x, y, z;
+        if (unrestored) unrestored = !imu_batch_stop(&imu);
+        if (unrestored || qmi8658_read_accel(&imu, &x, &y, &z) != ESP_OK) {
+            if (++failures == 100) motion_lost();
             if (failures >= 100) vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
@@ -154,20 +239,7 @@ static void motion_task(void *arg)
         last = now;
         if (slept && !s_asleep) motion_woken(&motion);
         slept = s_asleep;
-        if (motion_feed(&motion, x / 1000, y / 1000, z / 1000, dt)) s_shaken = true;
-        if (motion.moving) s_moved = true;
-        const int lift = wake_feed(&wake, x / 1000, y / 1000, z / 1000, dt);
-        if (lift) s_lift = lift;
-        s_jolted = wake_jolted(&wake);
-        s_tilt_x = (int)(motion.tilt_x * 1000);
-        s_tilt_y = (int)(motion.tilt_y * 1000);
-        s_gravity_x = (int)(motion.gravity_x * 1000);
-        s_gravity_y = (int)(motion.gravity_y * 1000);
-        s_in_hand = motion.in_hand;
-        s_raw_x = (int)x;
-        s_raw_y = (int)y;
-        s_raw_z = (int)z;
-        s_face_z = (int)(motion.face_z * 1000);
+        if (motion_take(&motion, &wake, x / 1000, y / 1000, z / 1000, dt)) screen_poke();
     }
 }
 
@@ -185,8 +257,8 @@ static void read_inputs(screen_in_t *in)
     in->lift = atomic_exchange(&s_lift, 0);
     in->jolted = s_jolted;
     in->several = touch_several();
-    in->button = gpio_get_level(SIDE_BUTTON) == 0;
-    in->power_button = gpio_get_level(POWER_BUTTON) == 1;
+    in->button = sleeper_button(SLEEPER_BOOT, gpio_get_level(SIDE_BUTTON) == 0);
+    in->power_button = sleeper_button(SLEEPER_PWR, gpio_get_level(POWER_BUTTON) == 1);
     in->seconds = (double)esp_timer_get_time() / 1e6;
     in->gravity_x = (float)s_gravity_x / 1000;
     in->gravity_y = (float)s_gravity_y / 1000;
@@ -408,12 +480,15 @@ static bool panel_send(uint8_t command)
  * and the board package's start-up commands, which wait 1.2 s. The waits between these commands
  * are kept by power.c.
  */
+static void screen_timers(bool lit);
+
 static bool panel_command(panel_cmd_t cmd)
 {
     if (cmd == PANEL_SLEEP) {
         const bool off = panel_sent("off", esp_lcd_panel_disp_on_off(s_panel, false));
         const bool in = panel_send(LCD_CMD_SLPIN);
         s_asleep = true;
+        screen_timers(false);
         sleeper_dark();
         if (!talk_board_open()) net_sleep(true);    /* an open turn keeps the radio awake */
         return off && in;
@@ -422,6 +497,8 @@ static bool panel_command(panel_cmd_t cmd)
         sleeper_lit();
         if (!panel_send(LCD_CMD_SLPOUT)) return false;
         s_asleep = false;
+        screen_timers(true);
+        if (s_motion_task) xTaskNotifyGive(s_motion_task);
         net_sleep(false);
         return true;
     }
@@ -709,7 +786,6 @@ typedef struct {
     view_t view;
     const char *screen_state;
     uint32_t frames, updates, worst;
-    bool slow;                      /* hand_over's own: the timers are at the dark pace */
 } handover_t;
 
 #define HAND_OVER_MS 10
@@ -717,9 +793,8 @@ typedef struct {
 static atomic_bool s_wanted;
 static SemaphoreHandle_t s_handed;
 
-static void hand_over(lv_timer_t *timer)
+static void hand_over_now(handover_t *h)
 {
-    handover_t *h = lv_timer_get_user_data(timer);
     if (!atomic_load(&s_wanted)) return;
     world_t *w = h->world;
     world_set_net(w, &h->net);
@@ -739,24 +814,61 @@ static void hand_over(lv_timer_t *timer)
     h->lively = screen_take_lively(h->screen);
     h->dark = h->screen->power.state != POWER_AWAKE;
     atomic_store(&s_put_off, h->screen->put_off);
-    /* with the screen off, the screen library's own timers run at the frame's pace, together */
-    const bool black = h->screen->power.state == POWER_ASLEEP;
-    if (black != h->slow) {
-        h->slow = black;
-        lv_indev_t *touch = touch_indev();
-        lv_timer_set_period(timer, black ? SCREEN_ASLEEP_FRAME_MS : HAND_OVER_MS);
-        if (touch) lv_timer_set_period(lv_indev_get_read_timer(touch), black ? SCREEN_ASLEEP_FRAME_MS : LV_DEF_REFR_PERIOD);
-        if (black) {
-            lv_timer_reset(timer);
-            lv_timer_reset(h->screen->timer);
-            if (touch) lv_timer_reset(lv_indev_get_read_timer(touch));
-        }
-    }
     h->view = w->view;
     h->screen_state = power_name(&h->screen->power);
     if (h->report) screen_take_stats(h->screen, &h->frames, &h->updates, &h->worst);
     atomic_store(&s_wanted, false);
     xSemaphoreGive(s_handed);
+}
+
+static void hand_over(lv_timer_t *timer) { hand_over_now(lv_timer_get_user_data(timer)); }
+
+/* ------------------------------------------------------------ the screen while it sleeps */
+
+static lv_timer_t *s_hand_timer;
+static handover_t *s_hand;
+static screen_t *s_screen;
+static _Atomic(TaskHandle_t) s_screen_task;
+
+/*
+ * With the screen off, its frame alone runs: it reads the finger and answers the main task itself,
+ * so that the chip wakes once for all of it. From the screen task only.
+ */
+static void screen_timers(bool lit)
+{
+    lv_indev_t *touch = touch_indev();
+    lv_timer_t *reading = touch ? lv_indev_get_read_timer(touch) : NULL;
+    lv_timer_t *const timers[] = { s_hand_timer, reading };
+    for (unsigned i = 0; i < sizeof timers / sizeof *timers; i++) {
+        if (!timers[i]) continue;
+        if (lit) {
+            lv_timer_reset(timers[i]);
+            lv_timer_resume(timers[i]);
+        } else {
+            lv_timer_pause(timers[i]);
+        }
+    }
+}
+
+static uint32_t screen_dark(void)
+{
+    atomic_store(&s_screen_task, xTaskGetCurrentTaskHandle());
+    lv_indev_t *touch = touch_indev();
+    if (touch) lv_indev_read(touch);
+    if (s_hand) hand_over_now(s_hand);
+    return sleeper_sleepy() ? sleeper_beat_ms(NAP_BEAT_MS) : 0;
+}
+
+/* Something has happened that the screen must see now, not at its next beat: a finger, a button, a
+   lift. From any task but the screen's. */
+static void screen_poke(void)
+{
+    const TaskHandle_t task = atomic_load(&s_screen_task);
+    if (!task || !s_screen || !sleeper_sleepy()) return;
+    if (bsp_display_lock(100) != ESP_OK) return;    /* at its next beat, then */
+    lv_timer_ready(s_screen->timer);
+    bsp_display_unlock();
+    xTaskNotifyGive(task);
 }
 
 /* ------------------------------------------------------------ start */
@@ -822,7 +934,7 @@ void app_main(void)
                                           .note = say, .micros = esp_timer_get_time,
                                           .strip = strip_take, .send = strip_send, .saves = take_saves,
                                           .te = te_read, .wait_until = wait_until,
-                                          .talk = talk_board_ask };
+                                          .talk = talk_board_ask, .dark = screen_dark };
     te_start_listening();
     s_handed = xSemaphoreCreateBinary();
     if (!s_handed || !strips_start(disp)) {
@@ -834,7 +946,9 @@ void app_main(void)
     static handover_t hand;
     ink_keep.taken = world.app.ink.edits;
     hand = (handover_t){ .world = &world, .screen = &screen, .ink = &ink_keep, .ink_can_keep = ink_can_keep };
-    lv_timer_create(hand_over, HAND_OVER_MS, &hand);
+    s_hand = &hand;
+    s_screen = &screen;
+    s_hand_timer = lv_timer_create(hand_over, HAND_OVER_MS, &hand);
 #if BRICK_MEASURE
     measure_start(&screen, s_panel);
 #endif
@@ -842,8 +956,10 @@ void app_main(void)
     started("picture");
     audio_start();      /* after the screen: they share the control wires, and the volume is restored by now */
     sleeper_start();    /* after the pins are set up */
+    sleeper_on_press(screen_poke);
+    touch_on_news(screen_poke);
 
-    if (xTaskCreate(motion_task, "motion", 4096, NULL, 5, NULL) != pdPASS)
+    if (xTaskCreate(motion_task, "motion", 4096, NULL, 5, &s_motion_task) != pdPASS)
         ESP_LOGE(TAG, "Motion task did not start: no tilt or shake");
     net_start();
     started("net task");
@@ -863,7 +979,7 @@ void app_main(void)
     level_kept_t want_level = s_level;
     keep_t color_keep = {0}, rest_keep = {0}, level_keep = {0};
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(250));
+        vTaskDelay(sleeper_sleepy() ? sleeper_beat(NAP_BEAT_MS) : pdMS_TO_TICKS(250));
         const int64_t now = esp_timer_get_time();
 #if BRICK_MEASURE
         if (measure_running()) {    /* nothing is saved while it plays */
@@ -888,11 +1004,16 @@ void app_main(void)
         if (hand.lively) lively_at = now;
         boot_log_now(s_charge.percent, s_charge.flags & CHARGE_CABLE, music_playing(), hand.dark);
         const bool cable = s_charge.flags & CHARGE_CABLE;
-        const nap_in_t nap = { .song = music_playing(), .sound = sound_busy(), .talk = open };
+        /* a speaker gone for good plays nothing, song or tone */
+        const nap_in_t nap = { .song = audio_ready() && music_playing(), .sound = audio_ready() && sound_busy(), .talk = open };
         sleeper_look(nap, s_put_off);
+        uint32_t wakes;
+        const uint32_t sleepy_ms = sleeper_take_allowed(&wakes);
         const drain_in_t drain = {
             .gap_ms = (uint32_t)((now - looked_at) / 1000),
             .slept_ms = sleeper_take_slept(),
+            .wakes = wakes,
+            .sleepy_ms = sleepy_ms,
             .lit = !s_asleep,
             .cable = cable,
             .percent = s_charge.known ? s_charge.percent : -1,
@@ -906,6 +1027,7 @@ void app_main(void)
         cable_was = cable;
         if (now >= restarts_at) {
             boot_log_say();
+            sleeper_say();
             restarts_at = now + 600 * (int64_t)1000000;
         }
 

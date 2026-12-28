@@ -44,8 +44,11 @@
 /* ---- how often things run */
 #define MOTION_READ_AWAKE_MS     10
 #define MOTION_READ_ASLEEP_MS    37   /* not a multiple of mains hum, so it does not alias to a steady push */
-#define MOTION_READ_OFF_MS      500   /* put off and the chip asleep: only "on its face" is left to know */
-#define SCREEN_ASLEEP_FRAME_MS   50
+#define MOTION_READ_OFF_MS      500   /* put off and the chip asleep, should the batches not work */
+/* With the chip asleep the sensor keeps its readings and hands several over at once (core/batch.h). */
+#define MOTION_BATCH_MS         200   /* a lift is heard of this much later at most */
+#define MOTION_BATCH_OFF_MS     600   /* put off: only "on its face" is left to know */
+#define SCREEN_ASLEEP_FRAME_MS   50   /* and while the chip may sleep, only when something is going on */
 
 /* ---- burn-in: shift the whole picture a little now and then */
 #define NUDGE_EVERY_MS        60000
