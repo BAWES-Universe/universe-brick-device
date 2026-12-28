@@ -96,7 +96,7 @@ static void history(void)
 
     CHECK(drain_summary(&d, line, sizeof line));
     CHECK(!strncmp(line, "off the cable: 100% to 60% in 0 h 36 min", 40));
-    drain_words(&d.line[5], DRAIN_NO_RATE, line, sizeof line);
+    drain_words(&d.line[5], line, sizeof line);
     CHECK(strstr(line, "60%") && strstr(line, "cable in") && strstr(line, "UTC"));
     {   /* charged, and just pulled again: the charging is not told as time off the cable */
         static drain_t more;
@@ -159,8 +159,8 @@ static void history(void)
     CHECK(drain_summary(&d, line, sizeof line));
 
     /* without the time, the seconds since the start, and no summary */
-    drain_line_t l = { .at = 42, .percent = 7 };
-    drain_words(&l, DRAIN_NO_RATE, line, sizeof line);
+    drain_line_t l = { .at = 42, .percent = 7, .rate = DRAIN_NO_RATE };
+    drain_words(&l, line, sizeof line);
     CHECK(strstr(line, "42 s after a start"));
 }
 
@@ -215,84 +215,61 @@ static void batches(void)
     CHECK(batch_spacing(100, 0) == 0.032f);
 }
 
+/* A full list of eight-byte lines in d, as 0.9.20 kept one: its length */
+static size_t old_list(drain_t *d)
+{
+    const uint16_t head[2] = { DRAIN_OLD_MARK, DRAIN_MOST };
+    uint8_t *to = (uint8_t *)d;
+    memcpy(to, head, sizeof head);
+    for (int i = 0; i < DRAIN_MOST; i++) {
+        const struct { uint32_t at; uint8_t percent, lit, slept, flags; } one = {
+            1000u + (uint32_t)i, (uint8_t)(i % 101), (uint8_t)(i % 7), (uint8_t)(i % 11), DRAIN_TIME };
+        memcpy(to + sizeof head + i * 8, &one, 8);
+    }
+    return sizeof head + DRAIN_MOST * 8;
+}
+
 static void rates(void)
 {
     static drain_t d;
-    static drain_rates_t r;
     drain_run_t run_ = {0};
     char line[160];
     uint32_t at = 100;
     CHECK(!drain_open(&d, 0));
-    CHECK(!drain_rates_open(&r, 0));
-    CHECK(r.n == 0 && r.mark == DRAIN_RATES_MARK);
     /* 15 minutes allowed to sleep, waking five times a second */
     for (int i = 0; i < 901; i++) {
         const drain_in_t in = { .gap_ms = 1000, .slept_ms = 950, .wakes = 5, .sleepy = true, .percent = 80,
                                 .at = ++at, .time_known = true };
-        if (!drain_step(&d, &run_, &in)) continue;
-        drain_rate_add(&r, d.line[d.n - 1].at, run_.rate);      /* "none" is noted too */
+        drain_step(&d, &run_, &in);
     }
-    CHECK(d.n == 2 && r.n == 2);        /* the first line has nothing behind it */
-    CHECK(drain_rate_of(&r, &d, 1) == 50);
-    CHECK(drain_rate_of(&r, &d, 0) == DRAIN_NO_RATE);
-    CHECK(drain_rate_of(NULL, &d, 1) == DRAIN_NO_RATE);
-    drain_words(&d.line[1], drain_rate_of(&r, &d, 1), line, sizeof line);
+    CHECK(d.n == 2);                    /* the first line has nothing behind it */
+    CHECK(d.line[0].rate == DRAIN_NO_RATE && d.line[1].rate == 50);
+    drain_words(&d.line[1], line, sizeof line);
     CHECK(strstr(line, "chip asleep 95%, 5.0 wakes a second") != NULL);
-    drain_words(&d.line[0], DRAIN_NO_RATE, line, sizeof line);
+    drain_words(&d.line[0], line, sizeof line);
     CHECK(strstr(line, "wakes") == NULL);
     /* never allowed to sleep: no figure */
     for (int i = 0; i < 901; i++) {
         const drain_in_t in = { .gap_ms = 1000, .lit = true, .percent = 79, .at = ++at, .time_known = true };
         drain_step(&d, &run_, &in);
     }
-    CHECK(run_.rate == DRAIN_NO_RATE);
+    CHECK(d.n == 3 && d.line[2].rate == DRAIN_NO_RATE);
 
-    {   /* the kept rates could not be read at the start: those noted since go after them */
-        static drain_rates_t kept, since;
-        kept = r;
-        drain_rates_open(&since, 0);
-        drain_rate_add(&since, at + 7, 62);
-        drain_rates_append(&kept, &since);
-        static drain_t both;
-        both = d;
-        both.line[both.n++] = (drain_line_t){ .at = at + 7 };
-        CHECK(kept.n == r.n + 1 && drain_rate_of(&kept, &both, both.n - 1) == 62 && drain_rate_of(&kept, &both, 1) == 50);
+    static drain_t back;                /* a line is kept and read with its figure */
+    memcpy(&back, &d, drain_len(&d));
+    CHECK(drain_open(&back, drain_len(&d)) && back.line[1].rate == 50);
+
+    /* the list as 0.9.20 and before kept it, full: every line says what it did, without a figure */
+    static drain_t was;
+    size_t len = old_list(&was);
+    CHECK(drain_open(&was, len) && was.mark == DRAIN_MARK && was.n == DRAIN_MOST);
+    for (int i = 0; i < DRAIN_MOST; i++) {
+        const drain_line_t *l = &was.line[i];
+        CHECK(l->at == 1000u + (uint32_t)i && l->percent == i % 101 && l->lit == i % 7 && l->slept == i % 11
+              && l->flags == DRAIN_TIME && l->rate == DRAIN_NO_RATE);
     }
-
-    {   /* lines can share a time: each keeps its own figure, or its lack of one */
-        static drain_t two;
-        static drain_rates_t their;
-        drain_open(&two, 0);
-        drain_rates_open(&their, 0);
-        two.n = 3;
-        two.line[0] = two.line[1] = two.line[2] = (drain_line_t){ .at = 9 };
-        drain_rate_add(&their, 9, 30);
-        drain_rate_add(&their, 9, DRAIN_NO_RATE);
-        drain_rate_add(&their, 9, 70);
-        CHECK(drain_rate_of(&their, &two, 0) == 30 && drain_rate_of(&their, &two, 1) == DRAIN_NO_RATE);
-        CHECK(drain_rate_of(&their, &two, 2) == 70);
-        their.n = 1;        /* an older line from before rates were noted gets none, not a newer one's */
-        two.n = 2;
-        CHECK(drain_rate_of(&their, &two, 1) == 30 && drain_rate_of(&their, &two, 0) == DRAIN_NO_RATE);
-        /* two lines alike in everything, the newer one kept while its rate could not be */
-        two.line[1].flags |= DRAIN_UNRATED;
-        CHECK(drain_rate_of(&their, &two, 1) == DRAIN_NO_RATE && drain_rate_of(&their, &two, 0) == 30);
-        drain_rate_add(&their, 9, 55);          /* kept at last */
-        drain_rated(&two, 1);
-        CHECK(two.line[1].flags == 0 && drain_rate_of(&their, &two, 1) == 55 && drain_rate_of(&their, &two, 0) == 30);
-    }
-
-    CHECK(drain_rates_open(&r, drain_rates_len(&r)) && r.n == 2);
-    CHECK(!drain_rates_open(&r, drain_rates_len(&r) - 1) && r.n == 0);
-    for (int i = 0; i < DRAIN_MOST + 3; i++) drain_rate_add(&r, (uint32_t)i, (uint16_t)i);
-    CHECK(r.n == DRAIN_MOST && drain_rates_len(&r) == sizeof r);
-    static drain_t old;
-    old.n = 3;
-    old.line[0] = (drain_line_t){ .at = 2 };
-    old.line[1] = (drain_line_t){ .at = 3 };
-    old.line[2] = (drain_line_t){ .at = DRAIN_MOST + 2 };
-    CHECK(drain_rate_of(&r, &old, 0) == DRAIN_NO_RATE && drain_rate_of(&r, &old, 1) == 3);
-    CHECK(drain_rate_of(&r, &old, 2) == DRAIN_MOST + 2);
+    len = old_list(&was);
+    CHECK(!drain_open(&was, len - 1) && was.n == 0);
 }
 
 int main(void)

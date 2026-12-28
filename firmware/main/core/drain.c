@@ -4,54 +4,33 @@
 #include <string.h>
 #include <time.h>
 
-_Static_assert(sizeof(drain_line_t) == 8, "a line is kept as it lies in memory");
+_Static_assert(sizeof(drain_line_t) == 12, "a line is kept as it lies in memory");
+
+typedef struct {        /* a line as DRAIN_OLD_MARK has them */
+    uint32_t at;
+    uint8_t percent, lit, slept, flags;
+} old_line_t;
 
 bool drain_open(drain_t *d, size_t len)
 {
-    if (len >= offsetof(drain_t, line) && len <= sizeof *d && d->mark == DRAIN_MARK && d->n <= DRAIN_MOST
-        && len == drain_len(d))
-        return true;
+    const size_t head = offsetof(drain_t, line);
+    if (len >= head && len <= sizeof *d && d->n <= DRAIN_MOST) {
+        if (d->mark == DRAIN_MARK && len == drain_len(d)) return true;
+        if (d->mark == DRAIN_OLD_MARK && len == head + d->n * sizeof(old_line_t)) {
+            const uint8_t *from = (const uint8_t *)d + head;
+            for (int i = (int)d->n - 1; i >= 0; i--) {      /* from the last: each moves further on */
+                old_line_t o;
+                memcpy(&o, from + i * sizeof o, sizeof o);
+                d->line[i] = (drain_line_t){ .at = o.at, .percent = o.percent, .lit = o.lit, .slept = o.slept,
+                                             .flags = o.flags, .rate = DRAIN_NO_RATE };
+            }
+            d->mark = DRAIN_MARK;
+            return true;
+        }
+    }
     memset(d, 0, sizeof *d);
     d->mark = DRAIN_MARK;
     return false;
-}
-
-bool drain_rates_open(drain_rates_t *r, size_t len)
-{
-    if (len >= offsetof(drain_rates_t, line) && len <= sizeof *r && r->mark == DRAIN_RATES_MARK && r->n <= DRAIN_MOST
-        && len == drain_rates_len(r))
-        return true;
-    memset(r, 0, sizeof *r);
-    r->mark = DRAIN_RATES_MARK;
-    return false;
-}
-
-void drain_rate_add(drain_rates_t *r, uint32_t at, uint16_t tenths)
-{
-    if (r->n == DRAIN_MOST) memmove(r->line, r->line + 1, (DRAIN_MOST - 1) * sizeof r->line[0]);
-    else r->n++;
-    r->line[r->n - 1] = (drain_rate_t){ .at = at, .tenths = tenths };
-}
-
-void drain_rates_append(drain_rates_t *kept, const drain_rates_t *since)
-{
-    for (int i = 0; i < since->n; i++) drain_rate_add(kept, since->line[i].at, since->line[i].tenths);
-}
-
-uint16_t drain_rate_of(const drain_rates_t *r, const drain_t *d, int i)
-{
-    const uint32_t at = d->line[i].at;
-    if (d->line[i].flags & DRAIN_UNRATED) return DRAIN_NO_RATE;
-    int later = 0;
-    for (int j = i + 1; j < d->n; j++) later += d->line[j].at == at && !(d->line[j].flags & DRAIN_UNRATED);
-    for (int k = r ? (int)r->n - 1 : -1; k >= 0; k--)
-        if (r->line[k].at == at && !later--) return r->line[k].tenths;
-    return DRAIN_NO_RATE;
-}
-
-void drain_rated(drain_t *d, int n)
-{
-    for (int i = d->n > n ? d->n - n : 0; i < d->n; i++) d->line[i].flags &= (uint8_t)~DRAIN_UNRATED;
 }
 
 static uint8_t share(uint32_t part, uint32_t whole)
@@ -90,18 +69,18 @@ bool drain_step(drain_t *d, drain_run_t *run, const drain_in_t *in)
     const uint32_t every = in->percent <= DRAIN_LOW_PERCENT ? DRAIN_LOW_MS : DRAIN_EVERY_MS;
     if (!why && (in->cable || run->ms < every)) return false;
 
+    const uint64_t tenths = run->sleepy_ms >= DRAIN_RATE_AFTER_MS
+                            ? (10000ull * run->wakes + run->sleepy_ms / 2) / run->sleepy_ms : DRAIN_NO_RATE;
     add(d, &(drain_line_t){
         .at = in->at,
         .percent = (uint8_t)in->percent,
         .lit = share(run->lit_ms, run->ms),
         .slept = share(run->slept_ms, run->ms),
         .flags = (uint8_t)(why | (in->cable ? DRAIN_CABLE : 0) | (in->time_known ? DRAIN_TIME : 0)),
+        .rate = tenths >= DRAIN_NO_RATE ? DRAIN_NO_RATE : (uint16_t)tenths,
     });
     run->started = true;
     run->cable = in->cable;
-    const uint64_t tenths = run->sleepy_ms >= DRAIN_RATE_AFTER_MS
-                            ? (10000ull * run->wakes + run->sleepy_ms / 2) / run->sleepy_ms : DRAIN_NO_RATE;
-    run->rate = tenths >= DRAIN_NO_RATE ? DRAIN_NO_RATE : (uint16_t)tenths;
     run->ms = run->lit_ms = run->slept_ms = run->sleepy_ms = run->wakes = 0;
     return true;
 }
@@ -128,12 +107,12 @@ static void when(uint32_t at, bool utc, char *out, size_t cap)
     snprintf(out, cap, "%02d-%02d %02d:%02d UTC", tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
 }
 
-void drain_words(const drain_line_t *l, uint16_t tenths, char *out, size_t cap)
+void drain_words(const drain_line_t *l, char *out, size_t cap)
 {
     char at[32];
     when(l->at, l->flags & DRAIN_TIME, at, sizeof at);
     char rate[32] = "";
-    if (tenths != DRAIN_NO_RATE) snprintf(rate, sizeof rate, ", %u.%u wakes a second", tenths / 10u, tenths % 10u);
+    if (l->rate != DRAIN_NO_RATE) snprintf(rate, sizeof rate, ", %u.%u wakes a second", l->rate / 10u, l->rate % 10u);
     snprintf(out, cap, "%s: %u%%, screen lit %u%%, chip asleep %u%%%s%s%s", at, l->percent, l->lit, l->slept, rate,
              l->flags & DRAIN_START ? ", started" : "",
              l->flags & DRAIN_PLUGGED ? ", cable in" : l->flags & DRAIN_PULLED ? ", cable out"
