@@ -133,6 +133,18 @@ static void history(void)
         CHECK(kept.n == DRAIN_MOST && kept.line[0].at == second && kept.line[DRAIN_MOST - 1].percent == 55);
     }
 
+    {   /* a line that could not be kept is tried again without waiting for the next one */
+        drain_run_t w = {0};
+        CHECK(!drain_due(&w, false, 3600000));                  /* nothing is waiting */
+        CHECK(drain_due(&w, true, 100));                        /* a new line: at once */
+        CHECK(!drain_due(&w, false, DRAIN_RETRY_MS - 1));
+        CHECK(drain_due(&w, false, 1));                         /* not kept: a minute later */
+        CHECK(!drain_due(&w, false, 100));                      /* and then a minute after that */
+        CHECK(drain_due(&w, false, DRAIN_RETRY_MS));
+        w.unsaved = false;                                      /* kept */
+        CHECK(!drain_due(&w, false, 2 * DRAIN_RETRY_MS));
+    }
+
     /* a restart while away, and the battery running flat: the story still ends where it did */
     drain_run_t again = {0};
     const uint16_t had = d.n;

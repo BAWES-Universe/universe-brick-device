@@ -63,6 +63,16 @@ bool drain_step(drain_t *d, drain_run_t *run, const drain_in_t *in)
     return true;
 }
 
+bool drain_due(drain_run_t *run, bool added, uint32_t gap_ms)
+{
+    if (added) run->unsaved = true;
+    if (!run->unsaved) return false;
+    run->waited_ms = add_ms(run->waited_ms, gap_ms);
+    if (!added && run->waited_ms < DRAIN_RETRY_MS) return false;
+    run->waited_ms = 0;
+    return true;
+}
+
 static void when(uint32_t at, bool utc, char *out, size_t cap)
 {
     if (!utc) {

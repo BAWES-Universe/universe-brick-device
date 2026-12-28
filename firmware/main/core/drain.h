@@ -16,6 +16,7 @@
 #define DRAIN_EVERY_MS    (15 * 60 * 1000)
 #define DRAIN_LOW_MS      (5 * 60 * 1000)   /* closer together near the end */
 #define DRAIN_LOW_PERCENT 10
+#define DRAIN_RETRY_MS    (60 * 1000)       /* a line that could not be kept is tried again */
 #define DRAIN_MARK        0x4452            /* the kept bytes are this list */
 
 enum {                  /* why a line was written; the flags of drain_line_t */
@@ -43,6 +44,8 @@ typedef struct {
 typedef struct {
     uint32_t ms, lit_ms, slept_ms;
     bool started, cable;
+    bool unsaved;           /* a line is waiting to be kept */
+    uint32_t waited_ms;     /* since it was last tried */
 } drain_run_t;
 
 typedef struct {
@@ -63,6 +66,9 @@ void drain_append(drain_t *kept, const drain_t *since);
 static inline size_t drain_len(const drain_t *d) { return offsetof(drain_t, line) + d->n * sizeof d->line[0]; }
 /* One look. True when a line was added: the list is to be kept. */
 bool drain_step(drain_t *d, drain_run_t *run, const drain_in_t *in);
+/* After each look, with what drain_step said: true when the list is to be written now. A new line is,
+   at once; one still unsaved is tried again every DRAIN_RETRY_MS. Clear "unsaved" once written. */
+bool drain_due(drain_run_t *run, bool added, uint32_t gap_ms);
 /* One line in words, for the log */
 void drain_words(const drain_line_t *l, char *out, size_t cap);
 /* The time since the cable last came out, in one sentence. False when there is nothing to say. */

@@ -131,7 +131,9 @@ void boot_log_start(uint8_t power_on, uint8_t power_off)
 
 void boot_log_battery(const drain_in_t *in)
 {
-    if (!s_drain || !drain_step(s_drain, &s_run, in)) return;
+    if (!s_drain) return;
+    /* On the cable there may be no new line for hours: what was not kept is tried again without one */
+    if (!drain_due(&s_run, drain_step(s_drain, &s_run, in), in->gap_ms)) return;
     nvs_handle_t h;
     esp_err_t err = nvs_open(NAMESPACE, NVS_READWRITE, &h);
     if (err == ESP_OK) {
@@ -140,7 +142,8 @@ void boot_log_battery(const drain_in_t *in)
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
-    if (err != ESP_OK) ESP_LOGW("battery", "not kept, error %d", err);
+    if (err == ESP_OK) s_run.unsaved = false;
+    else ESP_LOGW("battery", "not kept, error %d", err);
 }
 
 void boot_log_say(void)
