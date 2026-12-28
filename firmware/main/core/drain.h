@@ -51,7 +51,8 @@ typedef struct {
 
 typedef struct {
     uint32_t at;
-    uint16_t tenths, spare;
+    uint16_t tenths;
+    uint16_t check;         /* of its line, to know it again; 0: noted before there was one */
 } drain_rate_t;
 
 typedef struct {
@@ -95,12 +96,13 @@ bool drain_due(drain_run_t *run, bool added, uint32_t gap_ms);
 /* The kept rates as read, as drain_open reads the lines. */
 bool drain_rates_open(drain_rates_t *r, size_t len);
 static inline size_t drain_rates_len(const drain_rates_t *r) { return offsetof(drain_rates_t, line) + r->n * sizeof r->line[0]; }
-void drain_rate_add(drain_rates_t *r, uint32_t at, uint16_t tenths);
+void drain_rate_add(drain_rates_t *r, const drain_line_t *l, uint16_t tenths);
 /* The rates noted while the kept ones could not be read go after them, as their lines do */
 void drain_rates_append(drain_rates_t *kept, const drain_rates_t *since);
 /* The rate of line i of d, or DRAIN_NO_RATE; r may be NULL. Lines can share a time (two in one second,
-   or seconds since a start, which come round again), so a rate is noted for every line, "none"
-   included, and they are matched in order, newest first. */
+   or seconds since a start, which come round again), so a rate says what was in its line, and one is
+   noted for every line, "none" included: lines alike in everything are matched in order, newest first.
+   A line kept while its rate could not be is then not given another line's. */
 uint16_t drain_rate_of(const drain_rates_t *r, const drain_t *d, int i);
 /* One line in words, for the log; tenths as drain_rate_of says */
 void drain_words(const drain_line_t *l, uint16_t tenths, char *out, size_t cap);

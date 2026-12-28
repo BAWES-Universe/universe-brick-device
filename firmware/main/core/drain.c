@@ -26,25 +26,42 @@ bool drain_rates_open(drain_rates_t *r, size_t len)
     return false;
 }
 
-void drain_rate_add(drain_rates_t *r, uint32_t at, uint16_t tenths)
+/* what a line says besides its time, in 16 bits; never 0 */
+static uint16_t line_check(const drain_line_t *l)
+{
+    const uint32_t all = (uint32_t)l->percent | (uint32_t)l->lit << 8 | (uint32_t)l->slept << 16
+                         | (uint32_t)l->flags << 24;
+    const uint16_t check = (uint16_t)((all * 2654435761u) >> 16);
+    return check ? check : 1;
+}
+
+static void put_rate(drain_rates_t *r, const drain_rate_t *one)
 {
     if (r->n == DRAIN_MOST) memmove(r->line, r->line + 1, (DRAIN_MOST - 1) * sizeof r->line[0]);
     else r->n++;
-    r->line[r->n - 1] = (drain_rate_t){ .at = at, .tenths = tenths };
+    r->line[r->n - 1] = *one;
+}
+
+void drain_rate_add(drain_rates_t *r, const drain_line_t *l, uint16_t tenths)
+{
+    put_rate(r, &(drain_rate_t){ .at = l->at, .tenths = tenths, .check = line_check(l) });
 }
 
 void drain_rates_append(drain_rates_t *kept, const drain_rates_t *since)
 {
-    for (int i = 0; i < since->n; i++) drain_rate_add(kept, since->line[i].at, since->line[i].tenths);
+    for (int i = 0; i < since->n; i++) put_rate(kept, &since->line[i]);
 }
 
 uint16_t drain_rate_of(const drain_rates_t *r, const drain_t *d, int i)
 {
     const uint32_t at = d->line[i].at;
+    const uint16_t check = line_check(&d->line[i]);
     int later = 0;
-    for (int j = i + 1; j < d->n; j++) later += d->line[j].at == at;
-    for (int k = r ? (int)r->n - 1 : -1; k >= 0; k--)
-        if (r->line[k].at == at && !later--) return r->line[k].tenths;
+    for (int j = i + 1; j < d->n; j++) later += d->line[j].at == at && line_check(&d->line[j]) == check;
+    for (int k = r ? (int)r->n - 1 : -1; k >= 0; k--) {
+        const drain_rate_t *one = &r->line[k];
+        if (one->at == at && (!one->check || one->check == check) && !later--) return one->tenths;
+    }
     return DRAIN_NO_RATE;
 }
 

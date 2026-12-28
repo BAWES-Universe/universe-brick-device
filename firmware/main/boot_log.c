@@ -157,7 +157,7 @@ void boot_log_battery(const drain_in_t *in)
     if (!s_drain) return;
     const bool added = drain_step(s_drain, &s_run, in);
     if (added && s_rates)
-        drain_rate_add(s_rates, s_drain->line[s_drain->n - 1].at, s_run.rate);
+        drain_rate_add(s_rates, &s_drain->line[s_drain->n - 1], s_run.rate);
     /* On the cable there may be no new line for hours: what was not kept is tried again without one */
     if (!drain_due(&s_run, added, in->gap_ms)) return;
     nvs_handle_t h;

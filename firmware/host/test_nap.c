@@ -230,7 +230,7 @@ static void rates(void)
         const drain_in_t in = { .gap_ms = 1000, .slept_ms = 950, .wakes = 5, .sleepy = true, .percent = 80,
                                 .at = ++at, .time_known = true };
         if (!drain_step(&d, &run_, &in)) continue;
-        drain_rate_add(&r, d.line[d.n - 1].at, run_.rate);      /* "none" is noted too */
+        drain_rate_add(&r, &d.line[d.n - 1], run_.rate);        /* "none" is noted too */
     }
     CHECK(d.n == 2 && r.n == 2);        /* the first line has nothing behind it */
     CHECK(drain_rate_of(&r, &d, 1) == 50);
@@ -251,11 +251,12 @@ static void rates(void)
         static drain_rates_t kept, since;
         kept = r;
         drain_rates_open(&since, 0);
-        drain_rate_add(&since, at + 7, 62);
+        const drain_line_t later = { .at = at + 7, .percent = 70 };
+        drain_rate_add(&since, &later, 62);
         drain_rates_append(&kept, &since);
         static drain_t both;
         both = d;
-        both.line[both.n++] = (drain_line_t){ .at = at + 7 };
+        both.line[both.n++] = later;
         CHECK(kept.n == r.n + 1 && drain_rate_of(&kept, &both, both.n - 1) == 62 && drain_rate_of(&kept, &both, 1) == 50);
     }
 
@@ -266,19 +267,23 @@ static void rates(void)
         drain_rates_open(&their, 0);
         two.n = 3;
         two.line[0] = two.line[1] = two.line[2] = (drain_line_t){ .at = 9 };
-        drain_rate_add(&their, 9, 30);
-        drain_rate_add(&their, 9, DRAIN_NO_RATE);
-        drain_rate_add(&their, 9, 70);
+        drain_rate_add(&their, &two.line[0], 30);
+        drain_rate_add(&their, &two.line[1], DRAIN_NO_RATE);
+        drain_rate_add(&their, &two.line[2], 70);
         CHECK(drain_rate_of(&their, &two, 0) == 30 && drain_rate_of(&their, &two, 1) == DRAIN_NO_RATE);
         CHECK(drain_rate_of(&their, &two, 2) == 70);
         their.n = 1;        /* an older line from before rates were noted gets none, not a newer one's */
         two.n = 2;
         CHECK(drain_rate_of(&their, &two, 1) == 30 && drain_rate_of(&their, &two, 0) == DRAIN_NO_RATE);
+        two.line[1].percent = 40;   /* kept while its rate could not be: not given the other line's */
+        CHECK(drain_rate_of(&their, &two, 1) == DRAIN_NO_RATE && drain_rate_of(&their, &two, 0) == 30);
+        their.line[0].check = 0;    /* noted before rates said what was in their line: by time alone */
+        CHECK(drain_rate_of(&their, &two, 1) == 30);
     }
 
     CHECK(drain_rates_open(&r, drain_rates_len(&r)) && r.n == 2);
     CHECK(!drain_rates_open(&r, drain_rates_len(&r) - 1) && r.n == 0);
-    for (int i = 0; i < DRAIN_MOST + 3; i++) drain_rate_add(&r, (uint32_t)i, (uint16_t)i);
+    for (int i = 0; i < DRAIN_MOST + 3; i++) drain_rate_add(&r, &(drain_line_t){ .at = (uint32_t)i }, (uint16_t)i);
     CHECK(r.n == DRAIN_MOST && drain_rates_len(&r) == sizeof r);
     static drain_t old;
     old.n = 3;
