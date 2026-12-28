@@ -273,7 +273,6 @@ int main(int argc, char **argv)
     world_step(&w, 1.0f / 30);        /* the bars move with the world, a few dozen times a second */
     save("23_music_playing", &w);
     music_pause();
-    link_gone();
     save("24_music_paused", &w);
 
     w = at(SCENE_SUNSET, 1.0);
