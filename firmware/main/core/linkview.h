@@ -22,6 +22,7 @@ typedef struct {
     bool under_way;                 /* this link has been seen to start */
     bool resting;                   /* put to sleep while linking: not left */
     uint16_t linked_rev, lost_rev;
+    uint16_t gone_rev;              /* the board's when Unlink was pressed: the same until it is saved */
     uint16_t pressed_rev;           /* the question on the screen when the finger came down */
     double since;                   /* when the stage or the page last changed, on the animation clock */
     double lost_at;                 /* when "Not linked any more" began */

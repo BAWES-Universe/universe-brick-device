@@ -90,6 +90,8 @@ typedef struct {
     uint16_t bricks_rev;            /* goes up, never to 0, when the list changed */
     uint16_t linked_rev;            /* goes up when a new link is made */
     uint16_t lost_rev;              /* goes up when the link was ended from outside */
+    uint16_t gone_rev;              /* goes up when an unlink asked for here is saved: before that, a
+                                       restart could bring the old link back */
 } linkview_t;
 
 /* what the screens ask: bits, each acted on once */
@@ -136,6 +138,8 @@ typedef struct {
     int64_t front_at;               /* when to keep the Brick in front; 0: nothing to keep */
     char kept_front[LINK_ID_ROOM];  /* as last kept */
     bool wipe_due, bricks_due;      /* a wipe, or keeping the list, has yet to work */
+    bool old_kept;                  /* neither wiped nor written over: the old link may still be read */
+    bool unlinking;                 /* unlinked on the screen, and not yet saved as gone */
     int64_t store_at;               /* when to try it again */
 } link_t;
 

@@ -177,6 +177,7 @@ void linkview_up(world_t *w, bool tap)
         if (!settled) return;
         if (on(w, SCREEN_C + 78, BUTTON_Y, 72)) {
             l->request |= LINKREQ_UNLINK;
+            l->gone_rev = l->v.gone_rev;
             sound_note(380, .16f, WAVE_TRIANGLE, .3f, 0, 0);
             page(w, LINKPAGE_GONE);
         } else if (on(w, SCREEN_C - 78, BUTTON_Y, 72)) {
