@@ -40,6 +40,7 @@ static drain_run_t s_run;
 static drain_rates_t *s_rates;      /* in PSRAM too */
 static bool s_drain_read;           /* the kept history is in s_drain, or there is none */
 static bool s_rates_read;           /* and the kept rates in s_rates likewise */
+static int s_unrated;               /* the newest lines of s_drain whose rates are not kept yet */
 
 static uint32_t checked(uint16_t value) { return value | (uint32_t)(uint16_t)~value << 16; }
 static bool reads(uint32_t word) { return (uint16_t)word == (uint16_t)~(word >> 16); }
@@ -156,8 +157,12 @@ void boot_log_battery(const drain_in_t *in)
 {
     if (!s_drain) return;
     const bool added = drain_step(s_drain, &s_run, in);
-    if (added && s_rates)
-        drain_rate_add(s_rates, &s_drain->line[s_drain->n - 1], s_run.rate);
+    if (added) {
+        /* marked until its rate is kept: a line kept without one is never given another line's */
+        s_drain->line[s_drain->n - 1].flags |= DRAIN_UNRATED;
+        if (s_unrated < DRAIN_MOST) s_unrated++;
+        if (s_rates) drain_rate_add(s_rates, s_drain->line[s_drain->n - 1].at, s_run.rate);
+    }
     /* On the cable there may be no new line for hours: what was not kept is tried again without one */
     if (!drain_due(&s_run, added, in->gap_ms)) return;
     nvs_handle_t h;
@@ -170,6 +175,10 @@ void boot_log_battery(const drain_in_t *in)
         esp_err_t rates = s_rates_read || !s_rates ? ESP_OK : ESP_FAIL;
         if (s_drain_read && s_rates_read && s_rates->n)
             rates = nvs_set_blob(h, KEY_RATES, s_rates, drain_rates_len(s_rates));
+        if (s_drain_read && s_rates_read && rates == ESP_OK) {
+            drain_rated(s_drain, s_unrated);
+            s_unrated = 0;
+        }
         err = s_drain_read ? nvs_set_blob(h, KEY_BATTERY, s_drain, drain_len(s_drain)) : ESP_FAIL;
         if (err == ESP_OK) err = nvs_commit(h);
         if (err == ESP_OK) err = rates;     /* tried again until they are kept too */
