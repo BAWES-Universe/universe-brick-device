@@ -25,6 +25,18 @@ static uint8_t share(uint32_t part, uint32_t whole)
 
 static uint32_t add_ms(uint32_t a, uint32_t b) { return b > UINT32_MAX - a ? UINT32_MAX : a + b; }
 
+static void add(drain_t *d, const drain_line_t *l)
+{
+    if (d->n == DRAIN_MOST) memmove(d->line, d->line + 1, (DRAIN_MOST - 1) * sizeof d->line[0]);
+    else d->n++;
+    d->line[d->n - 1] = *l;
+}
+
+void drain_append(drain_t *kept, const drain_t *since)
+{
+    for (int i = 0; i < since->n; i++) add(kept, &since->line[i]);
+}
+
 bool drain_step(drain_t *d, drain_run_t *run, const drain_in_t *in)
 {
     run->ms = add_ms(run->ms, in->gap_ms);
@@ -38,15 +50,13 @@ bool drain_step(drain_t *d, drain_run_t *run, const drain_in_t *in)
     const uint32_t every = in->percent <= DRAIN_LOW_PERCENT ? DRAIN_LOW_MS : DRAIN_EVERY_MS;
     if (!why && (in->cable || run->ms < every)) return false;
 
-    if (d->n == DRAIN_MOST) memmove(d->line, d->line + 1, (DRAIN_MOST - 1) * sizeof d->line[0]);
-    else d->n++;
-    d->line[d->n - 1] = (drain_line_t){
+    add(d, &(drain_line_t){
         .at = in->at,
         .percent = (uint8_t)in->percent,
         .lit = share(run->lit_ms, run->ms),
         .slept = share(run->slept_ms, run->ms),
         .flags = (uint8_t)(why | (in->cable ? DRAIN_CABLE : 0) | (in->time_known ? DRAIN_TIME : 0)),
-    };
+    });
     run->started = true;
     run->cable = in->cable;
     run->ms = run->lit_ms = run->slept_ms = 0;

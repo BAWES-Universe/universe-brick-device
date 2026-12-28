@@ -36,9 +36,29 @@ static RTC_NOINIT_ATTR struct {
 static restarts_t s_list;
 static drain_t *s_drain;            /* in PSRAM; NULL when there was no room */
 static drain_run_t s_run;
+static bool s_drain_read;           /* the kept history is in s_drain, or there is none */
 
 static uint32_t checked(uint16_t value) { return value | (uint32_t)(uint16_t)~value << 16; }
 static bool reads(uint32_t word) { return (uint16_t)word == (uint16_t)~(word >> 16); }
+
+/* The kept history goes in front of what has been noted since the start. Until it has been read nothing
+   is written over it. */
+static void drain_load(nvs_handle_t h)
+{
+    if (!s_drain || s_drain_read) return;
+    drain_t *kept = heap_caps_calloc(1, sizeof *kept, MALLOC_CAP_SPIRAM);
+    if (!kept) return;
+    size_t len = sizeof *kept;
+    const esp_err_t err = nvs_get_blob(h, KEY_BATTERY, kept, &len);
+    /* none there, or one too long to be ours: nothing to keep. Any other error: asked again */
+    if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND || err == ESP_ERR_NVS_INVALID_LENGTH) {
+        drain_open(kept, err == ESP_OK ? len : 0);
+        drain_append(kept, s_drain);
+        memcpy(s_drain, kept, sizeof *kept);
+        s_drain_read = true;
+    }
+    heap_caps_free(kept);
+}
 
 void boot_log_setup(int stage) { s_setup_word = checked((uint16_t)stage); }
 
@@ -96,11 +116,7 @@ void boot_log_start(uint8_t power_on, uint8_t power_off)
 
     nvs_handle_t h;
     if (nvs_open(NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
-        if (s_drain) {
-            size_t kept = sizeof *s_drain;
-            if (nvs_get_blob(h, KEY_BATTERY, s_drain, &kept) != ESP_OK) kept = 0;
-            drain_open(s_drain, kept);
-        }
+        drain_load(h);
         size_t len = sizeof s_list;
         if (nvs_get_blob(h, KEY, &s_list, &len) != ESP_OK || len != sizeof s_list) memset(&s_list, 0, sizeof s_list);
         restarts_add(&s_list, &one);
@@ -119,7 +135,8 @@ void boot_log_battery(const drain_in_t *in)
     nvs_handle_t h;
     esp_err_t err = nvs_open(NAMESPACE, NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        err = nvs_set_blob(h, KEY_BATTERY, s_drain, drain_len(s_drain));
+        drain_load(h);
+        err = s_drain_read ? nvs_set_blob(h, KEY_BATTERY, s_drain, drain_len(s_drain)) : ESP_FAIL;
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }

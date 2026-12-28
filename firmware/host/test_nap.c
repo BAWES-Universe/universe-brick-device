@@ -117,6 +117,22 @@ static void history(void)
     back.mark = DRAIN_MARK, back.n = DRAIN_MOST + 1;
     CHECK(!drain_open(&back, sizeof back));
 
+    {   /* the kept list could not be read at the start: what was noted since goes after it */
+        static drain_t kept, since;
+        kept = d;
+        drain_open(&since, 0);
+        drain_run_t fresh = {0};
+        uint32_t when = at;
+        CHECK(run(&since, &fresh, 1, false, false, 55, &when, 0) == 1);
+        drain_append(&kept, &since);
+        CHECK(kept.n == d.n + 1 && !memcmp(kept.line, d.line, d.n * sizeof d.line[0]));
+        CHECK(kept.line[d.n].percent == 55 && (kept.line[d.n].flags & DRAIN_START));
+        kept.n = DRAIN_MOST;            /* full: the oldest goes */
+        const uint32_t second = kept.line[1].at;
+        drain_append(&kept, &since);
+        CHECK(kept.n == DRAIN_MOST && kept.line[0].at == second && kept.line[DRAIN_MOST - 1].percent == 55);
+    }
+
     /* a restart while away, and the battery running flat: the story still ends where it did */
     drain_run_t again = {0};
     const uint16_t had = d.n;

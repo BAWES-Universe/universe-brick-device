@@ -57,6 +57,8 @@ typedef struct {
 
 /* The kept bytes as read: false, and an empty list, when they are not one. */
 bool drain_open(drain_t *d, size_t len);
+/* The lines noted while the kept list could not be read go after it */
+void drain_append(drain_t *kept, const drain_t *since);
 /* The bytes of it worth keeping */
 static inline size_t drain_len(const drain_t *d) { return offsetof(drain_t, line) + d->n * sizeof d->line[0]; }
 /* One look. True when a line was added: the list is to be kept. */
