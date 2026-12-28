@@ -428,6 +428,8 @@ void living_paint(const living_t *s, uint16_t *dst, int y0, int y1)
                 disc_row(line, y, ax, ay, 29, 0xf3ecd2, 1);
                 if (s->crescent) {
                     disc_row(line, y, ax + 13, ay - 7, 26, sky, 1);      /* the bite is sky again */
+                    for (int x = 0; x < SCREEN_PX; x++)                   /* and dithered like it */
+                        if (line[x] == (sky | FLAT)) line[x] = sky;
                 } else {
                     disc_row(line, y, ax - 9, ay - 6, 6, 0xddd3b4, 1);
                     disc_row(line, y, ax + 9, ay + 8, 4.5f, 0xddd3b4, 1);

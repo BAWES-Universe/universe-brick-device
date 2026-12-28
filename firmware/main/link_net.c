@@ -369,12 +369,25 @@ static bool talk_ready(void)
     return true;
 }
 
+/* What was asked of the turn in hand. A cancel of one still in the queue is kept until it is taken. */
+static void talk_asked(void)
+{
+    unsigned id = s_talk_id;
+    if (!s_talk || !id) return;
+    if (atomic_compare_exchange_strong(&s_stop_id, &id, 0)) talk_stop(s_talk);
+    id = s_talk_id;
+    if (atomic_compare_exchange_strong(&s_done_id, &id, 0)) talk_done(s_talk);
+}
+
 /* the recording of turn e->gen, which is this function's until the turn has it */
 static void talk_take(ev_t *e)
 {
+    talk_asked();               /* what was asked of the turn before this one comes first */
     s_talk_id = e->gen;
-    if (atomic_load(&s_stop_id) == e->gen) {
-        /* given up while it was still in the queue: it is not sent, and neither is one before it */
+    /* A cancel of this turn or of a later one, both given while it waited in the queue: the id kept is
+       the latest, and nothing up to it is sent. Ids go round, so which is later is their difference. */
+    const unsigned stop = atomic_load(&s_stop_id);
+    if (stop && (int16_t)(uint16_t)(stop - e->gen) >= 0) {
         memset(e->text, 0, e->len);
         if (s_talk) talk_stop(s_talk);
         return;
@@ -390,16 +403,6 @@ static void talk_take(ev_t *e)
     s_talk_view->stage = TALKV_FAILED;
     s_talk_view->reason = TALK_FAILED_THERE;
     xSemaphoreGive(s_lock);
-}
-
-/* What was asked of the turn in hand. One still in the queue is seen to when it is taken. */
-static void talk_asked(void)
-{
-    unsigned id = s_talk_id;
-    if (!s_talk || !id) return;
-    if (atomic_compare_exchange_strong(&s_stop_id, &id, 0)) talk_stop(s_talk);
-    id = s_talk_id;
-    if (atomic_compare_exchange_strong(&s_done_id, &id, 0)) talk_done(s_talk);
 }
 
 static void link_task(void *arg)

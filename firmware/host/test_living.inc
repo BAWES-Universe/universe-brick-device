@@ -145,8 +145,41 @@ static void test_words_on_sky(void)
         }
 }
 
+/* the Ramadan crescent's bite is sky again: nothing outside the moon is changed by it */
+static void test_crescent(void)
+{
+    static uint16_t full[SCREEN_PX * SCREEN_PX], bitten[SCREEN_PX * SCREEN_PX];
+    living_t s = { .ground = GROUND_SEA, .weather = WX_CLEAR, .sun = -600, .along = 500, .moon = true };
+    living_paint(&s, full, 0, SCREEN_PX - 1);
+    s.crescent = true;
+    living_paint(&s, bitten, 0, SCREEN_PX - 1);
+    const uint16_t moon = (uint16_t)(((0xf3 * 31 * 256 / 255 + 128) >> 8) << 11 | ((0xec * 63 * 256 / 255 + 128) >> 8) << 5
+                                     | ((0xd2 * 31 * 256 / 255 + 128) >> 8));
+    int x0 = SCREEN_PX, y0 = SCREEN_PX, x1 = 0, y1 = 0;
+    for (int y = 0; y < SCREEN_PX; y++)
+        for (int x = 0; x < SCREEN_PX; x++)
+            if (full[y * SCREEN_PX + x] == moon) {
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+            }
+    const float cx = (x0 + x1 + 1) / 2.0f, cy = (y0 + y1 + 1) / 2.0f;
+    int inside = 0, outside = 0;
+    for (int y = 0; y < SCREEN_PX; y++)
+        for (int x = 0; x < SCREEN_PX; x++)
+            if (full[y * SCREEN_PX + x] != bitten[y * SCREEN_PX + x]) {
+                if (hypotf(x + .5f - cx, y + .5f - cy) > 31) outside++;
+                else inside++;
+            }
+    CHECK(x1 - x0 > 50 && x1 - x0 < 60, "no full moon found: %d wide", x1 - x0 + 1);
+    CHECK(inside > 500, "no bite out of the moon: %d pixels", inside);
+    CHECK(outside == 0, "the bite changed %d pixels of sky", outside);
+}
+
 static void test_living(void)
 {
+    test_crescent();
     music_pause();      /* a song keeps the Brick up, and earlier tests leave one playing */
     /* before the time is known: the small town at sunset, awake, no temperature */
     world_t w;
