@@ -47,6 +47,10 @@ jobs:
           git init -q "$dir"
           git -C "$dir" fetch -q --depth 1 https://github.com/78/esp-opus.git 5854a9f7de06ab3505b8fe6e8943db581c2cbe70
           git -C "$dir" checkout -q FETCH_HEAD
+      - name: Get ffmpeg (it makes the MP3 that the sound test decodes)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ffmpeg
       - name: Build with memory and undefined-behaviour checks
         env:
           IDF_PATH: ${{ runner.temp }}/esp-idf
