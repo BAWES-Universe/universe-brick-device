@@ -41,6 +41,12 @@ jobs:
         run: |
           git clone --depth 1 --branch v5.5.5 https://github.com/espressif/esp-idf.git "$RUNNER_TEMP/esp-idf"
           git -C "$RUNNER_TEMP/esp-idf" submodule update --init --depth 1 components/mbedtls/mbedtls components/json/cJSON
+      - name: Get libopus (the copy named in the firmware's dependencies)
+        run: |
+          dir=firmware/managed_components/78__esp-opus
+          git init -q "$dir"
+          git -C "$dir" fetch -q --depth 1 https://github.com/78/esp-opus.git 5854a9f7de06ab3505b8fe6e8943db581c2cbe70
+          git -C "$dir" checkout -q FETCH_HEAD
       - name: Build with memory and undefined-behaviour checks
         env:
           IDF_PATH: ${{ runner.temp }}/esp-idf
@@ -55,5 +61,12 @@ jobs:
           ./build-host/test_net
           ./build-host/test_strips
           ./build-host/test_link
+          ./build-host/test_talk
+          ./build-host/test_voice
+          ./build-host/test_weather
+          ./build-host/test_nap
+          ./build-host/brick_feel --check
+      - name: Check that the packed phone page is up to date
+        run: python3 firmware/tools/pack_page.py --check
       - name: Test the weather sheet job (against a pretend MET Norway)
         run: python3 firmware/weather/test_make_sheet.py

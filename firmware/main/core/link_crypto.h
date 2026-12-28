@@ -24,3 +24,8 @@ bool link_key_sign(const uint8_t *der, size_t len, const char *text, char *out, 
 /* lowercase hex of the SHA-256 of the text, as Orbit's digestOf writes it */
 bool link_digest(const char *text, char out[LINK_DIGEST_ROOM]);
 bool link_secret_make(char out[LINK_SECRET_ROOM], link_rng_t rng, void *ctx);
+/* lowercase hex of the SHA-256 of bytes, as the gateway counts sound */
+bool link_digest_bytes(const void *data, size_t len, char out[LINK_DIGEST_ROOM]);
+/* "dev:" and 16 random bytes in base64url: the name of a spoken turn */
+#define LINK_TURN_ROOM 27
+bool link_turn_make(char out[LINK_TURN_ROOM], link_rng_t rng, void *ctx);

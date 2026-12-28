@@ -1,6 +1,6 @@
 /*
  * The Brick's sounds: a small mixer and the three songs from the mock. Plain C, the same on the board
- * and on a PC. Everything except sound_render() is called from the drawing task (one caller at a time)
+ * and on a PC. Everything except sound_render() and the voice (below) is called from the drawing task (one caller at a time)
  * and never blocks. sound_render() is called from one other task. Without a speaker every call is
  * harmless: notes are dropped once the queue is full.
  */
@@ -54,6 +54,22 @@ void     sound_stream_end(uint32_t song);   /* that was all of it */
 bool     sound_stream_done(uint32_t song);  /* ...and all of it has been played */
 void     sound_stream_skip(uint32_t song, int step);    /* to the next (or previous) unless chosen meanwhile */
 unsigned sound_stream_dry(void);            /* times the speaker found nothing waiting */
+
+/* ---- what the Brick says (the answer to a spoken turn) ----
+ * One task writes it, the audio task plays it at the volume set, and music and tunes drop to a murmur
+ * under it. Quiet mode silences effects, not this. */
+void  sound_say_set(int16_t *ring, uint32_t ring_len);  /* once, before the first begin; a power of two */
+bool  sound_say_begin(void);                /* false while the one before is still going */
+int   sound_say_room(void);                 /* samples that fit; 0 once stopped */
+void  sound_say_write(const int16_t *s, int n);
+void  sound_say_end(void);                  /* that was all of it */
+void  sound_say_stop(void);                 /* cut it short, without a click */
+bool  sound_say_active(void);               /* from begin until the last of it has been played or cut */
+unsigned sound_say_left(void);              /* samples written and not yet played */
+float sound_say_level(void);                /* 0..1, how loud it is now: for the Brick's face */
+
+/* Everything fades to nothing and stays so: before the speaker is given up to the microphones. */
+void  sound_hush(bool on);
 
 /* Back to how it is at start-up (without songs). For tests; nothing else may be running. */
 void  sound_reset(void);

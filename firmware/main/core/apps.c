@@ -16,8 +16,17 @@ static bool hit(float px, float py, float x, float y, float w, float h) { return
 
 #define BAL_EDGE_DEG   45.0f    /* ...means this far from level */
 #define BAL_MIDDLE     46.0f
-#define BAL_SPRING     75.0f    /* there in a twentieth of a second... */
-#define BAL_DAMP       0.85f    /* ...with almost no overshoot */
+#define BAL_SPRING     24.0f    /* a soft spring, so that it glides... */
+#define BAL_DAMP       1.0f     /* ...and does not overshoot */
+#define BAL_ZERO_DEG   0.5f     /* this near level it settles into the middle, and the number says 0 */
+#define BAL_ZERO_OUT   1.0f     /* from here on the ball is exactly at its angle's place */
+#define BAL_STEADY_S   2.0f     /* give up if the hand never settles */
+#define BAL_STILL_G    .0025f   /* about .14 degrees from the running average... */
+#define BAL_LOOSE_G    .02f     /* ...and 1.1 for a hand that has not held that still: its middle is taken */
+#define BAL_FOLLOW_G   .003f    /* about .17 degrees of movement opens the filter */
+#define BAL_WAIT_S     0.25f    /* after the tap's finger lifts, */
+#define BAL_TAKE_S     0.6f     /* this much of the readings makes the new level */
+#define BAL_KEEP_COS   .9976f   /* opened within 4 degrees of the set level: that one stays */
 #define DEG_PER_RAD    57.29578f
 
 /*
@@ -26,9 +35,9 @@ static bool hit(float px, float py, float x, float y, float w, float h) { return
  */
 float bal_reach(float deg)
 {
-    static const float at[6] = { 0, 2, 5, 10, 20, BAL_EDGE_DEG };
-    static const float share[6] = { 0, .19f, .39f, .61f, .79f, 1 };
-    static const float slope[6] = { .110f, .0784f, .0530f, .0255f, .0115f, .0075f };
+    static const float at[7] = { 0, 1, 2, 5, 10, 20, BAL_EDGE_DEG };
+    static const float share[7] = { 0, .046f, .102f, .296f, .51f, .79f, 1 };
+    static const float slope[7] = { .042f, .051f, .061f, .054f, .034f, .016f, .006f };
     if (!(deg > 0)) return 0;
     if (deg >= BAL_EDGE_DEG) return BAL_EDGE;
     int i = 0;
@@ -41,7 +50,8 @@ float bal_reach(float deg)
 static void balance_enter(balance_t *b)
 {
     const float best = b->best;
-    *b = (balance_t){ .best = best, .press = -1, .ring_age = 9 };
+    /* It starts from how it is held, as tilt games do: from flat, a hand would find the ball at the rim */
+    *b = (balance_t){ .best = best, .press = -1, .ring_age = 9, .starting = true, .take = BAL_WAIT_S + BAL_STEADY_S };
 }
 
 static bool unit3(float v[3])
@@ -77,27 +87,86 @@ static void set_level_say(balance_t *b, level_say_t say)
     else sound_note(520, .14f, WAVE_SINE, .3f, 0, 390);
 }
 
+/* The level in use now. */
+static const float *level_now(const apps_t *a, const float now[3])
+{
+    static const float up[3] = { 0, 0, 1 }, down[3] = { 0, 0, -1 };
+    return a->bal.own_set ? a->bal.own : a->level_set ? a->level : now[2] < 0 ? down : up;
+}
+
+/* Opened: g is how it is held. A level near it, set by hand or flat on a table, is left as it is. */
+static void start_from(apps_t *a, const float g[3])
+{
+    balance_t *b = &a->bal;
+    const float *l = level_now(a, g);
+    b->starting = false;
+    b->take = 0;
+    b->ring_age = 0;
+    if (l[0] * g[0] + l[1] * g[1] + l[2] * g[2] >= BAL_KEEP_COS) return;
+    memcpy(b->own, g, sizeof b->own);
+    b->own_set = true;
+}
+
+/* A moving hand or a missing reading restarts the sample, never the deadline. */
+static void take_level(apps_t *a, const float g[3], bool valid, float dt)
+{
+    balance_t *b = &a->bal;
+    b->take -= dt;
+    if (b->take > BAL_STEADY_S) return;        /* let the finger clear */
+    float *sum = b->sum;
+    /* For nearly parallel unit vectors the length of the integral is time held still. */
+    float n = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+    float error = 0;
+    for (int i = 0; i < 3; i++) {
+        const float d = sum[i] - n * g[i];
+        error += d * d;
+    }
+    /* the longer it takes, the less still it has to be, early enough to leave a whole sample's time;
+       to open, the ring being wide, no more is asked than a hand can do */
+    const float late = clampf((BAL_STEADY_S - b->take - BAL_TAKE_S) / (BAL_STEADY_S - 2.2f * BAL_TAKE_S), 0, 1);
+    const float slack = b->starting ? BAL_LOOSE_G : BAL_STILL_G + (BAL_LOOSE_G - BAL_STILL_G) * late;
+    if (!valid || error > slack * slack * n * n) {
+        sum[0] = sum[1] = sum[2] = 0;
+        n = 0;
+    }
+    if (valid) for (int i = 0; i < 3; i++) sum[i] += g[i] * dt;
+    if (valid && n + dt >= BAL_TAKE_S && unit3(sum)) {
+        if (b->starting) {
+            start_from(a, sum);
+            return;
+        }
+        b->own_set = false;
+        memcpy(a->level, sum, sizeof a->level);
+        a->level_set = a->level_used = true;
+        b->take = 0;
+        set_level_say(b, LEVEL_SET);
+    } else if (b->take <= 0 && !b->starting) {
+        b->say = LEVEL_RETRY;
+        b->say_left = 1.5f;
+    }
+}
+
 /* The ball shows the angle from the set level: it goes there and stays; it does not roll away. */
 static void balance_step(world_t *w, float dt)
 {
     apps_t *a = &w->app;
     balance_t *b = &a->bal;
     float g[3] = { w->gravity[0], w->gravity[1], w->gravity[2] };
-    if (!unit3(g)) g[0] = g[1] = 0, g[2] = 1;
+    const bool valid = unit3(g);
+    if (!valid) g[0] = g[1] = 0, g[2] = 1;
 
-    /* the reading comes already steadied (motion.c): anything more here would only be lag */
-    memcpy(b->g, g, sizeof b->g);
-    const float *now = g;
-    /* tap: this is level, from the next third of a second of readings */
-    if (b->take > 0) {
-        for (int i = 0; i < 3; i++) b->sum[i] += g[i] * dt;
-        b->take -= dt;
-        if (b->take <= 0 && unit3(b->sum)) {
-            memcpy(a->level, b->sum, sizeof a->level);
-            a->level_set = a->level_used = true;
-            set_level_say(b, LEVEL_SET);
-        }
-    }
+    /* Past a fraction of a degree, follow the sensor directly. Inside it, quiet the pulse. */
+    float gap = 0;
+    for (int i = 0; i < 3; i++) gap += (g[i] - b->g[i]) * (g[i] - b->g[i]);
+    const float ratio = gap / (BAL_FOLLOW_G * BAL_FOLLOW_G);
+    const float follow = fminf(1, dt * (3 + 60 * ratio * ratio));
+    for (int i = 0; i < 3; i++) b->g[i] += (g[i] - b->g[i]) * follow;
+    unit3(b->g);
+    const float *now = b->g;
+
+    if (b->take > 0) take_level(a, g, valid, dt);
+    /* never settled, or a finger came first: how it is held now will do */
+    if (b->starting && b->take <= 0) start_from(a, now);
     /* touch and hold: back to true level */
     if (b->press >= 0) {
         if (!w->p.on || w->p.moved >= 16) {
@@ -105,55 +174,60 @@ static void balance_step(world_t *w, float dt)
         } else if ((b->press += dt) >= 1) {
             b->press = -1;
             b->take = 0;
-            a->level_set = false;
+            a->level_set = b->own_set = false;
             set_level_say(b, LEVEL_RESET);
         }
     }
 
-    const float flat[3] = { 0, 0, now[2] < 0 ? -1.0f : 1.0f };
     float lean[3];
-    from_level(now, a->level_set ? a->level : flat, lean);
+    from_level(now, b->starting ? now : level_now(a, now), lean);
     b->deg = acosf(clampf(lean[2], -1, 1)) * DEG_PER_RAD;
     /* the number: a tenth of a degree, at most 15 times a second, and not flickering between two */
     b->shown_wait -= dt;
-    if (b->shown_wait <= 0 && fabsf(b->deg * 10 - (float)b->shown_tenths) > .7f) {
+    b->zeroed = b->deg < (b->zeroed ? BAL_ZERO_DEG + .05f : BAL_ZERO_DEG);
+    if (b->zeroed) {
+        b->shown_tenths = 0;
+        b->shown_wait = 0;
+    } else if (b->shown_wait <= 0 && fabsf(b->deg * 10 - (float)b->shown_tenths) > .9f) {
         b->shown_tenths = (int)(b->deg * 10 + .5f);
         b->shown_wait = 1.0f / 15;
     }
 
     const float side = hypotf(lean[0], lean[1]);
-    const float reach = bal_reach(b->deg);
+    const float in = clampf((b->deg - BAL_ZERO_DEG) / (BAL_ZERO_OUT - BAL_ZERO_DEG), 0, 1);
+    const float reach = b->zeroed ? 0 : bal_reach(b->deg) * in * in * (3 - 2 * in);
     float px = side > 1e-5f ? lean[0] / side * reach : 0, py = side > 1e-5f ? lean[1] / side * reach : 0;
     if (side <= 1e-5f && lean[2] < 0) py = reach;       /* turned right over is as far off as can be, not level */
-    /* a little slack, so that what is left of the wobble does not move it at all */
-    const float away = hypotf(px - b->tx, py - b->ty);
-    if (away > 1.0f) {
-        b->tx = px - (px - b->tx) * 1.0f / away;
-        b->ty = py - (py - b->ty) * 1.0f / away;
-    }
+    /* A pixel stays selected through a small reversal. */
+    if (fabsf(px - b->tx) > .9f) b->tx = floorf(px + .5f);
+    if (fabsf(py - b->ty) > .9f) b->ty = floorf(py + .5f);
+    const float spring = b->zeroed ? 20 : BAL_SPRING;  /* setting a new level can move the target all at once */
     const int steps = (int)ceilf(dt / .002f);
     for (int i = 0; i < steps; i++) {
         const float h = dt / (float)steps;
-        b->vx += (BAL_SPRING * BAL_SPRING * (b->tx - b->x) - 2 * BAL_DAMP * BAL_SPRING * b->vx) * h;
-        b->vy += (BAL_SPRING * BAL_SPRING * (b->ty - b->y) - 2 * BAL_DAMP * BAL_SPRING * b->vy) * h;
+        b->vx += (spring * spring * (b->tx - b->x) - 2 * BAL_DAMP * spring * b->vx) * h;
+        b->vy += (spring * spring * (b->ty - b->y) - 2 * BAL_DAMP * spring * b->vy) * h;
         b->x += b->vx * h;
         b->y += b->vy * h;
     }
 
     b->say_left = fmaxf(0, b->say_left - dt);
     b->ring_age += dt;
+    if (b->starting) return;
     if (hypotf(b->x, b->y) < BAL_MIDDLE) {
+        b->out = 0;
         b->hold += dt;
         if (w->in_hand) b->hand += dt;          /* left lying on a table is no feat */
         if (b->hand > b->best) b->best = b->hand;
         if (b->hold > 3 && !b->won) {
-            b->won = true;
+            b->won = b->shown_how = true;
             world_burst(w, SCREEN_C, SCREEN_C, 34, 300, BIT_RAINBOW);
             sound_note(523, .2f, WAVE_TRIANGLE, .3f, 0, 0);
             sound_note(659, .2f, WAVE_TRIANGLE, .3f, .09f, 0);
             sound_note(784, .2f, WAVE_TRIANGLE, .3f, .18f, 0);
         }
     } else {
+        b->out += dt;
         b->hold = b->hand = 0;
         b->won = false;
     }
@@ -249,12 +323,16 @@ static void calc_press(calc_t *c, char k)
 
 /* ---------------------------------------------------------------- focus */
 
-static void focus_set_from(focus_t *f, float x, float y)
+static void focus_set_from(focus_t *f, float x, float y, bool turning)
 {
     float a = atan2f(y - SCREEN_C, x - SCREEN_C) + TAU_F / 4;
     a = fmodf(a + TAU_F, TAU_F);
-    float minutes = floorf(a / TAU_F * 60 + .5f);
-    if (minutes < 1) minutes = 1;
+    float minutes = a / TAU_F * 60;
+    /* Keep counting turns past either stop, so only coming back past it moves the hand. */
+    if (turning) minutes += 60 * roundf((f->dial - minutes) / 60);
+    f->dial = minutes;
+    if (turning && fabsf(minutes - f->left / 60) < .65f) return;   /* play between minutes */
+    minutes = clampf(floorf(minutes + .5f), 1, 60);
     f->left = f->total = minutes * 60;
     f->run = false;
 }
@@ -646,9 +724,6 @@ static void controls_up(world_t *w, bool tap)
         c->quiet = !c->quiet;
         sound_set_quiet(c->quiet);
         sound_note(600, .08f, WAVE_TRIANGLE, .3f, 0, 0);
-    } else if (fabsf(w->p.y - CONTROLS_SCENE_Y) < 30) {
-        w->scene = (scene_t)((w->scene + 1) % SCENE_COUNT);
-        sound_note(700, .08f, WAVE_TRIANGLE, .3f, 0, 0);
     } else if (fabsf(w->p.y - CONTROLS_LINK_Y) < 30 && linkview_pill(w, &lit)) {
         linkview_pill_up(w);
     }
@@ -803,6 +878,7 @@ void apps_down(world_t *w, float x, float y)
     switch (w->view) {
     case VIEW_SPINNER: spin_down(w, x, y); break;
     case VIEW_BALANCE:
+        a->bal.take = 0;    /* a new finger can tip the device again */
         a->bal.press = 0;
         break;
     case VIEW_CALC:
@@ -811,7 +887,7 @@ void apps_down(world_t *w, float x, float y)
         break;
     case VIEW_FOCUS:
         a->focus.rim = hypotf(x - SCREEN_C, y - SCREEN_C) > 160;
-        if (a->focus.rim) focus_set_from(&a->focus, x, y);
+        if (a->focus.rim) focus_set_from(&a->focus, x, y, false);
         break;
     case VIEW_DRAW: draw_down(w, x, y); break;
     case VIEW_BUBBLES:
@@ -833,7 +909,7 @@ void apps_move(world_t *w, float x, float y)
     switch (w->view) {
     case VIEW_SPINNER: spin_move(w, x, y); break;
     case VIEW_FOCUS:
-        if (a->focus.rim) focus_set_from(&a->focus, x, y);
+        if (a->focus.rim && hypotf(x - SCREEN_C, y - SCREEN_C) > 140) focus_set_from(&a->focus, x, y, true);
         break;
     case VIEW_DRAW:
         if (a->draw.pen) {
@@ -856,7 +932,7 @@ void apps_up(world_t *w, bool tap)
     switch (w->view) {
     case VIEW_BALANCE:
         if (tap && a->bal.press >= 0) {
-            a->bal.take = .3f;
+            a->bal.take = BAL_WAIT_S + BAL_STEADY_S;
             a->bal.sum[0] = a->bal.sum[1] = a->bal.sum[2] = 0;
         }
         a->bal.press = -1;
@@ -904,7 +980,20 @@ bool world_busy(const world_t *w)
 {
     /* somebody keeping the ball in the middle barely moves the device; a spinner going is in use */
     if (netview_busy(w) || linkview_busy(w)) return true;   /* a code must stay up while the phone is used */
+    if (talkui_busy(w)) return true;
     return (w->view == VIEW_BALANCE && w->in_hand) || (w->view == VIEW_SPINNER && w->app.spin.v != 0);
+}
+
+bool world_moving_fast(const world_t *w)
+{
+    if (music_playing()) return true;                       /* the bars round the rim */
+    if (w->view == VIEW_FLAPPY) return w->game.run;
+    if (w->view == VIEW_SPINNER) return w->app.spin.v != 0;
+    if (w->view == VIEW_BALANCE) return w->in_hand;
+    if (w->view == VIEW_APPS && w->now - w->ring_at < .6) return true;
+    if (world_icons_leaving(w)) return true;
+    return w->view == VIEW_HOME                             /* thrown, or things flying about it */
+           && (w->b.free || w->b.held || fabsf(w->b.vx) + fabsf(w->b.vy) > 40 || w->nbits > 0 || w->fun.nfx > 0);
 }
 
 void world_set_ink(world_t *w, uint8_t *ink)

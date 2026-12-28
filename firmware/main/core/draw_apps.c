@@ -5,6 +5,7 @@
 
 #include "blur_rows.h"
 #include "brick_ui.h"
+#include "brick_caption.h"
 #include "render_int.h"
 #include "sound.h"
 
@@ -188,7 +189,79 @@ static void text_within(render_t *r, int font, const char *s, float width, float
     text(r, font, cut, cx, cy, color);
 }
 
+/* ---------------------------------------------------------------- captions, which may have any Latin letter */
+
+#define FACE_CAPTION FONT_COUNT     /* in OP_GLYPH: a letter of brick_caption.h, not of a font above */
+
+/* The next letter of UTF-8 text: its glyph number, in FONT_MID or (*more) in the extra letters,
+   or -1 if there is none for it; and how far it moves on. */
+static int letter(const char **p, bool *more, int *adv)
+{
+    const uint8_t *s = (const uint8_t *)*p;
+    uint32_t c = s[0];
+    int len = 1;
+    if ((c & 0xe0) == 0xc0 && (s[1] & 0xc0) == 0x80) c = (c & 0x1f) << 6 | (s[1] & 0x3f), len = 2;
+    else if ((c & 0xf0) == 0xe0 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80)
+        c = (c & 0x0f) << 12 | (uint32_t)(s[1] & 0x3f) << 6 | (s[2] & 0x3f), len = 3;
+    *p += len;
+    *more = c >= 128;
+    *adv = 0;
+    int at = -1;
+    if (c < 128) {
+        const int g = UI_FONT[FONT_MID].map[c];
+        if (g != 255) at = g, *adv = UI_FONT[FONT_MID].glyph[g].adv;
+        return at;
+    }
+    if (c >= 0xa0 && c - 0xa0 < sizeof CAP_MAP && CAP_MAP[c - 0xa0] != CAP_NONE) at = CAP_MAP[c - 0xa0];
+    else if (c == 0x20ac) at = CAP_EURO;
+    if (at >= 0) *adv = CAP_GLYPH[at].adv;
+    return at;
+}
+
+int apps_caption_width(const char *s, int bytes)
+{
+    const char *const end = s + bytes;
+    int width = 0;
+    while (s < end && *s) {
+        bool more;
+        int adv;
+        letter(&s, &more, &adv);
+        width += adv;
+    }
+    return width;
+}
+
+void apps_caption(render_t *r, const char *s, int bytes, float cx, float cy, uint32_t color)
+{
+    const char *const end = s + bytes;
+    int left = ifloor(cx - apps_caption_width(s, bytes) / 2.0f + .5f);
+    while (s < end && *s) {
+        bool more;
+        int adv;
+        const int at = letter(&s, &more, &adv);
+        if (at < 0) continue;
+        int ox, oy, w, h;
+        if (more) {
+            const cap_glyph_t *g = &CAP_GLYPH[at];
+            ox = g->ox, oy = g->oy, w = g->w, h = g->h;
+        } else {
+            const ui_glyph_t *g = &UI_FONT[FONT_MID].glyph[at];
+            ox = g->ox, oy = g->oy, w = g->w, h = g->h;
+        }
+        if (w) {
+            render_op_t op = render_op_new(OP_GLYPH, color, 1);
+            op.a = (int16_t)(left + ox);
+            op.b = (int16_t)(ifloor(cy + .5f) + oy);
+            op.face = (uint8_t)(more ? FACE_CAPTION : FONT_MID);
+            op.color = (uint8_t)at;
+            render_add(r, op, op.a, op.b, (float)(op.a + w - 1), (float)(op.b + h - 1));
+        }
+        left += adv;
+    }
+}
+
 _Static_assert(FONT_SMALL == 0 && FONT_MID == 1 && FONT_TITLE == 3, "draw_net.c asks for fonts by number");
+_Static_assert(CAP_GLYPHS < 255, "a glyph's number is one byte");
 
 void apps_words(render_t *r, int font, const char *s, float cx, float cy, uint32_t color)
 {
@@ -259,8 +332,7 @@ void apps_build_power(render_t *r, const world_t *w)
         if (gone > 0) alpha = floorf((1 - gone) * 8) / 8;
     }
     const focus_t *f = &w->app.focus;
-    const bool timer = f->run || (f->left < f->total && f->left > 0);
-    const bool taken = w->view == VIEW_MUSIC || w->view == VIEW_FOCUS || (home && (timer || music_playing()));
+    const bool taken = w->view == VIEW_MUSIC || w->view == VIEW_FOCUS || (home && (f->run || music_playing()));
     if (taken) {
         /* above the focus ring, below the music buttons and inside the longest bar */
         bolt(r, SCREEN_C, 405, 2, alpha);
@@ -285,10 +357,15 @@ void apps_build_power(render_t *r, const world_t *w)
 void apps_build_status(render_t *r, const world_t *w)
 {
     const focus_t *f = &w->app.focus;
-    if (f->run || (f->left < f->total && f->left > 0))
+    if (f->run)     /* a paused timer is on its own screen only */
         arc(r, SCREEN_C, SCREEN_C, 225, -TAU_F / 4, -TAU_F / 4 + TAU_F * f->left / f->total, 6, 0xFF7A5C, 1);
-    if (music_playing())
+    if (music_playing()) {
+        const int at = r->nops[r->cur];
         render_add_bars(r, BARS_SMALL, 218, 3, .25f, song_at(music_track()).color, w->bars.small, NULL);
+        /* over the menu's icons, but under them on home: not the same item, so it is painted again
+           where they cross as the menu closes */
+        if (r->nops[r->cur] > at) r->ops[r->cur][at].face = w->view == VIEW_APPS;
+    }
 }
 
 static void ring_icon(render_t *r, const world_t *w, int i, float u, float size, bool moving)
@@ -300,7 +377,7 @@ static void ring_icon(render_t *r, const world_t *w, int i, float u, float size,
     sprite(r, SPRITE_ICON_BALANCE + i, cx, cy, 90 / 1.2f * size, moving);
     /* Flappy's Brick is drawn live, in the person's colour */
     if (VIEW_FIRST_APP + i == VIEW_FLAPPY)
-        render_add_brick(r, cx, cy + 20 * size, 1.35f * size, 0, 0, 0, FACE_OPEN, w->color, 0, 0);
+        render_add_brick(r, cx, cy + 15 * size, 1.35f * size, 0, 0, 0, FACE_OPEN, w->color, 0, 0);
 }
 
 void apps_build_ring(render_t *r, const world_t *w)
@@ -343,13 +420,28 @@ static void build_balance(render_t *r, const world_t *w)
         const float u = b->ring_age / .5f;
         arc(r, SCREEN_C, SCREEN_C, 46 + 170 * (1 - (1 - u) * (1 - u)), 0, TAU_F, 5, 0x7AEBCC, .8f * (1 - u));
     }
-    if (!w->app.level_used) text(r, FONT_SMALL, "Tap to set level", SCREEN_C, 338, 0x9FD8CB);
+    /* one thing at a time: what to do, until it has been done once; then, with the ball out, what a tap is for */
+    if (!b->shown_how) text(r, FONT_SMALL, "Keep the ball in the ring", SCREEN_C, 338, 0x9FD8CB);
+    else if (b->take <= 0 && b->out > (w->app.level_used ? 4 : 1.5f)) text(r, FONT_SMALL, "Tap to center", SCREEN_C, 338, 0x9FD8CB);
+    /* the ball left out: dots run from it to the ring, which glows */
+    const float far = hypotf(b->x, b->y), from = far - 36, to = 58;
+    if (b->out > .7f && from - to > 8) {
+        const float seen = fminf(1, (b->out - .7f) / .3f);
+        arc(r, SCREEN_C, SCREEN_C, 46, 0, TAU_F, 3, 0x7AEBCC, seen * (.45f + .25f * sinf(wrap(w->now, TAU_F) * 4)));
+        for (int i = 0; i < 3; i++) {
+            const float u = wrap((float)fmod(w->now * .8, 1) + i / 3.0f, 1), at = (from + (to - from) * u) / far;
+            disc(r, SCREEN_C + b->x * at, SCREEN_C + b->y * at, 6, 0x7AEBCC, seen * .9f * sinf(u * TAU_F / 2));
+        }
+    }
     /* whole pixels at its own size: sharp */
     sprite(r, SPRITE_BALL, SCREEN_C + floorf(b->x + .5f), SCREEN_C + floorf(b->y + .5f), 58, false);
 
     char s[16];
-    if (b->say_left > 0) {
-        text(r, FONT_MID, b->say == LEVEL_SET ? "Level set here" : "Level reset", SCREEN_C, 66, 0xFFFFFF);
+    if (b->take > 0) {      /* on opening too, while the ball waits in the middle */
+        text(r, FONT_MID, "Hold steady", SCREEN_C, 66, 0xFFFFFF);
+    } else if (b->say_left > 0) {
+        const char *words = b->say == LEVEL_SET ? "Level set here" : b->say == LEVEL_RETRY ? "Try again" : "Level reset";
+        text(r, FONT_MID, words, SCREEN_C, 66, 0xFFFFFF);
     } else {
         if (b->shown_tenths <= 5) text(r, FONT_SMALL, "Level", SCREEN_C, 30, 0x7AEBCC);
         snprintf(s, sizeof s, "%d.%d\x04", b->shown_tenths / 10, b->shown_tenths % 10);
@@ -395,7 +487,9 @@ static void build_focus(render_t *r, const world_t *w)
 {
     const focus_t *f = &w->app.focus;
     const float u = f->left / 3600, a = -TAU_F / 4 + TAU_F * u;
-    arc(r, SCREEN_C, SCREEN_C, 204, -TAU_F / 4, -TAU_F / 4 + TAU_F * fmaxf(.001f, u), 26, 0xFF6648, 1);
+    const bool paused = !f->run && f->left > 0 && f->left < f->total;    /* soft while it waits */
+    arc(r, SCREEN_C, SCREEN_C, 204, -TAU_F / 4, -TAU_F / 4 + TAU_F * fmaxf(.001f, u), 26, paused ? 0xFFB9A8 : 0xFF6648,
+        paused ? .45f : 1);
     disc(r, SCREEN_C + cosf(a) * 204, SCREEN_C + sinf(a) * 204, 19, 0xFFFFFF, 1);
     render_add_brick(r, SCREEN_C, 208, 3.6f, 0, 0, 0,
                      wrap(w->now, 4) > 3.88f ? FACE_BLINK : f->run ? FACE_FOCUS : FACE_REST, w->color,
@@ -404,7 +498,7 @@ static void build_focus(render_t *r, const world_t *w)
     char t[16];
     snprintf(t, sizeof t, "%d:%02d", s / 60, s % 60);
     text(r, FONT_TIME, t, SCREEN_C, 262, 0xFFFFFF);
-    text(r, FONT_SMALL, f->run ? "Tap to pause" : "Tap to start", SCREEN_C, 322, 0xFFB9A8);
+    text(r, FONT_MID, f->rim && w->p.on ? "Minutes" : f->run ? "Tap to pause" : "Tap to start", SCREEN_C, 326, 0xFFB9A8);
 }
 
 /* ---------------------------------------------------------------- draw */
@@ -603,9 +697,6 @@ static void build_controls(render_t *r, const world_t *w)
     text(r, FONT_MID, wifi, SCREEN_C, CONTROLS_WIFI_Y + 1, lit ? 0x0C0C10 : 0xFFFFFF);
     pill(r, SCREEN_C, CONTROLS_QUIET_Y, 180, 54, c->quiet ? 0xBC9AFA : 0x2B2C33, 1);
     text(r, FONT_MID, c->quiet ? "Quiet on" : "Quiet off", SCREEN_C, CONTROLS_QUIET_Y + 1, c->quiet ? 0x0C0C10 : 0xFFFFFF);
-    static const char *const scene[SCENE_COUNT] = { "Sunset", "Night", "Rain", "Black" };
-    pill(r, SCREEN_C, CONTROLS_SCENE_Y, 180, 54, 0x2B2C33, 1);
-    text(r, FONT_MID, scene[w->scene], SCREEN_C, CONTROLS_SCENE_Y + 1, 0xFFFFFF);
     const char *universe = linkview_pill(w, &lit);
     if (universe) {
         pill(r, SCREEN_C, CONTROLS_LINK_Y, 240, 54, lit ? 0x7AEBCC : 0x2B2C33, 1);
@@ -635,12 +726,13 @@ void apps_build_static(render_t *r, const world_t *w)
     switch (w->view) {
     case VIEW_BALANCE:
     {
-        /* rings at 2, 5, 10 and 20 degrees with their numbers, and one at the rim */
+        /* rings at 2, 5, 10 and 20 degrees, the last three numbered, and one at the rim */
         static const struct { int deg; const char *says; } mark[4] = { { 2, "2" }, { 5, "5" }, { 10, "10" }, { 20, "20" } };
         for (int i = 0; i < 4; i++) {
             const float radius = bal_reach((float)mark[i].deg);
             arc(r, SCREEN_C, SCREEN_C, radius, 0, TAU_F, 2, 0x7AEBCC, .36f - i * .05f);
-            text(r, FONT_SMALL, mark[i].says, SCREEN_C + radius + 14, SCREEN_C - 12, 0x5FB9A2);
+            if (i)          /* the innermost ring is under the ball: its number would be too */
+                text(r, FONT_SMALL, mark[i].says, SCREEN_C + radius + 14, SCREEN_C - 12, 0x5FB9A2);
         }
         arc(r, SCREEN_C, SCREEN_C, BAL_EDGE, 0, TAU_F, 2, 0x7AEBCC, .14f);
     }
@@ -648,7 +740,17 @@ void apps_build_static(render_t *r, const world_t *w)
     case VIEW_CALC:
         for (int i = 0; i < 16; i++) calc_key(r, w, i, 31);
         break;
-    case VIEW_FOCUS: arc(r, SCREEN_C, SCREEN_C, 204, 0, TAU_F, 26, 0x3B1510, 1); break;
+    case VIEW_FOCUS:
+        arc(r, SCREEN_C, SCREEN_C, 204, 0, TAU_F, 26, 0x3B1510, 1);
+        for (int i = 0; i < 12; i++) {
+            const float a = TAU_F * i / 12;
+            if (i % 3) disc(r, SCREEN_C + cosf(a) * 168, SCREEN_C + sinf(a) * 168, 3, 0xD18D7D, 1);
+        }
+        disc(r, SCREEN_C, SCREEN_C - 168, 5, 0xFFB9A8, 1);
+        text(r, FONT_SMALL, "15", SCREEN_C + 166, SCREEN_C, 0xFFB9A8);
+        text(r, FONT_SMALL, "30", SCREEN_C, SCREEN_C + 166, 0xFFB9A8);
+        text(r, FONT_SMALL, "45", SCREEN_C - 166, SCREEN_C, 0xFFB9A8);
+        break;
     case VIEW_DRAW: static_draw(r, w); break;
     case VIEW_BUBBLES: static_bubbles(r, w); break;
     case VIEW_CONTROLS: static_controls(r); break;
@@ -684,7 +786,7 @@ int apps_bg_key(const world_t *w)
     return (int)w->view * 1024 + variant;
 }
 
-int32_t apps_load_bg(const world_t *w, uint16_t *bg, rect_t clip)
+uint16_t apps_bg_color(const world_t *w)
 {
     uint32_t color = 0;
     if (w->view == VIEW_BALANCE) color = 0x04110F;
@@ -692,20 +794,41 @@ int32_t apps_load_bg(const world_t *w, uint16_t *bg, rect_t clip)
     if (w->view == VIEW_FOCUS) color = 0x140504;
     if (w->view == VIEW_BUBBLES) color = 0x071A26;
     if (w->view == VIEW_DRAW && w->app.draw.live) color = 0x10243A;
-    const uint16_t c = rgb565(color);
-    for (int y = clip.y0; y <= clip.y1; y++)
-        for (int x = clip.x0; x <= clip.x1; x++) bg[y * SCREEN_PX + x] = c;
+    return rgb565(color);
+}
 
-    if (w->view != VIEW_DRAW || w->app.draw.live || !w->app.ink.px) return c;
+/* four cells of the drawing read as one word: only ever at an address that is a multiple of four */
+typedef uint32_t __attribute__((may_alias)) four_t;
+
+/* The first column from x to last with ink in it, or past last. Most of a page is empty, and in the
+   slow memory: once on a word's edge, four cells are looked at in one read. */
+static inline int next_ink(const uint8_t *cells, int x, int last)
+{
+    while (x <= last && ((uintptr_t)(cells + x) & 3)) {
+        if (cells[x]) return x;
+        x++;
+    }
+    while (x + 3 <= last) {
+        if (*(const four_t *)(cells + x)) break;
+        x += 4;
+    }
+    while (x <= last && !cells[x]) x++;
+    return x;
+}
+
+bool apps_has_ink(const world_t *w, int y, int x0, int x1)
+{
+    if (w->view != VIEW_DRAW || w->app.draw.live || !w->app.ink.px) return false;
+    return next_ink(&w->app.ink.px[y * INK_PX], x0, x1) <= x1;
+}
+
+void apps_add_ink(const world_t *w, uint16_t *row, int y, int x0, int x1)
+{
     uint16_t ink[INK_COLORS + 1];
     for (int i = 0; i < INK_COLORS; i++) ink[i + 1] = rgb565(INK[i]);
     ink[INK_COLORS] = rgb565(0x397942);     /* the soft green: 55 parts in 100 over black */
-    for (int y = clip.y0; y <= clip.y1; y++)
-        for (int x = clip.x0; x <= clip.x1; x++) {
-            const int v = w->app.ink.px[y * INK_PX + x];
-            if (v) bg[y * SCREEN_PX + x] = ink[v];
-        }
-    return -1;
+    const uint8_t *cells = &w->app.ink.px[y * INK_PX];
+    for (int x = next_ink(cells, x0, x1); x <= x1; x = next_ink(cells, x + 1, x1)) row[x] = ink[cells[x]];
 }
 
 /* ---------------------------------------------------------------- painting */
@@ -799,8 +922,30 @@ static void paint_pill(uint16_t *fb, const render_op_t *op, rect_t c)
     }
 }
 
+/* a letter of brick_caption.h: four bits a pixel */
+static void paint_caption_glyph(uint16_t *fb, const render_op_t *op, rect_t c)
+{
+    const cap_glyph_t *g = &CAP_GLYPH[op->color];
+    const uint8_t *a = CAP_ALPHA + g->at;
+    if (c.x0 < op->a) c.x0 = op->a;
+    if (c.y0 < op->b) c.y0 = op->b;
+    if (c.x1 > op->a + g->w - 1) c.x1 = (int16_t)(op->a + g->w - 1);
+    if (c.y1 > op->b + g->h - 1) c.y1 = (int16_t)(op->b + g->h - 1);
+    for (int y = c.y0; y <= c.y1; y++) {
+        uint16_t *row = &fb[y * SCREEN_PX];
+        for (int x = c.x0; x <= c.x1; x++) {
+            const int i = (y - op->b) * g->w + x - op->a;
+            blend(&row[x], op->rgb, (a[i >> 1] >> (i & 1 ? 4 : 0) & 15) * 17);
+        }
+    }
+}
+
 static void paint_glyph(uint16_t *fb, const render_op_t *op, rect_t c)
 {
+    if (op->face == FACE_CAPTION) {
+        paint_caption_glyph(fb, op, c);
+        return;
+    }
     const ui_font_t *f = &UI_FONT[op->face];
     const ui_glyph_t *g = &f->glyph[op->color];
     const uint8_t *a = f->alpha + g->at;
@@ -1226,7 +1371,7 @@ typedef struct {
 } rows_t;
 
 /* one set for the arms and the hub: painting is done by one task, one shape at a time */
-static rows_t s_rows[8];
+static rows_t s_rows[7];
 
 static void bar_in(rows_t *out, const bar_t *b, rect_t c, int y0, int y1)
 {
@@ -1321,7 +1466,7 @@ static void paint_spin(uint16_t *fb, const render_op_t *op, rect_t c)
         coat_of(&k.dark, dark, hole_strength, tint);
     }
 
-    rows_t *const middle = &s_rows[0], *const inside = &s_rows[3], *const hole = &s_rows[6], *const rim = &s_rows[7];
+    rows_t *const middle = &s_rows[0], *const inside = &s_rows[3], *const rim = &s_rows[6];
     for (int y0 = c.y0; y0 <= c.y1; y0 += STRIP_LINES) {
         const int y1 = y0 + STRIP_LINES - 1 < c.y1 ? y0 + STRIP_LINES - 1 : c.y1;
         for (int i = 0; i < 3; i++) {
@@ -1337,6 +1482,7 @@ static void paint_spin(uint16_t *fb, const render_op_t *op, rect_t c)
             coat(fb, c, &inside[i], NULL, &k.body);
         }
         for (int i = 0; i < 3; i++) {
+            rows_t *const hole = &middle[0];     /* all the arm interiors have been painted */
             disc_in(rim, arms.x[i], arms.y[i], SPIN_HOLE + SPIN_EDGE, c, y0, y1);
             disc_in(hole, arms.x[i], arms.y[i], SPIN_HOLE, c, y0, y1);
             coat(fb, c, rim, hole, &k.edge);
@@ -1361,28 +1507,22 @@ static void paint_hub(uint16_t *fb, const render_op_t *op, rect_t c)
 
 static void paint_blur(uint16_t *fb, const render_op_t *op, rect_t c)
 {
-    uint16_t tint[BLUR_RINGS];
-    blur_tints(op->color, op->alpha, tint);
-    rings_t r;
-    rings_of(&r, tint);
+    /* Every piece, and often many frames, sees the same strength of blur. */
+    static rings_t rings;
+    static uint8_t color, strength;
+    if (color != op->color || strength != op->alpha) {
+        uint16_t tint[BLUR_RINGS];
+        color = op->color;
+        strength = op->alpha;
+        blur_tints(color, strength, tint);
+        rings_of(&rings, tint);
+    }
     const int y0 = SCREEN_C - BLUR_REACH > c.y0 ? SCREEN_C - BLUR_REACH : c.y0;
     const int y1 = SCREEN_C + BLUR_REACH - 1 < c.y1 ? SCREEN_C + BLUR_REACH - 1 : c.y1;
     for (int y = y0; y <= y1; y++) {
         const uint8_t *const end = BLUR_END[y >= SCREEN_C ? y - SCREEN_C : SCREEN_C - 1 - y];
-        uint16_t *row = &fb[y * SCREEN_PX];
-        /* a colour at a time, both sides; black is what is there already */
-        for (int k = 1; k < r.cuts; k++) {
-            const int inner = end[r.cut[k - 1]], wide = end[r.cut[k]];
-            if (!r.color[k] || wide <= inner) continue;
-            for (int side = 0; side < 2; side++) {
-                int from = side ? SCREEN_C + inner : SCREEN_C - wide;
-                int to = (side ? SCREEN_C + wide : SCREEN_C - inner) - 1;
-                /* the rings are wider apart than the screen: most of a row is outside the piece */
-                if (from < c.x0) from = c.x0;
-                if (to > c.x1) to = c.x1;
-                fill_run(&row[from], to - from + 1, r.color[k]);
-            }
-        }
+        /* The rings are first on black. Start with the ring at the piece's own left edge. */
+        fill_rings(&fb[y * SCREEN_PX], c.x0, c.x1, end, &rings);
     }
 }
 
@@ -1415,7 +1555,36 @@ void apps_spin_cover(const render_op_t *op, int tile, uint32_t *tiles, int rows)
     }
 }
 
-/* the drawing itself, scaled, squashed and leaning */
+/*
+ * The drawing itself, scaled, squashed and leaning. A screen pixel takes the cell of the drawing that
+ * its middle falls in. Most of a drawing is empty and the rest runs long in one pen, so each row is
+ * done by runs of cells: two sums to find where a run starts and ends, not one for every pixel.
+ */
+typedef struct { float x, ly, lean, per, sx, half; } live_row_t;
+
+/* where screen column dx lands, in cells across the drawing */
+static inline float live_u(const live_row_t *l, int dx)
+{
+    /* Dividing is a call into a library on this chip, too dear to do freely. Times 1/sx is out by a
+       hair at most, so only near the edge of a cell is it divided, to the same answer. */
+    const float at = dx + .5f - l->x + l->lean * l->ly;
+    float u = at * l->per + l->half;
+    if (u < -1) return u;
+    const float part = u - (int)u;
+    if (part < .01f || part > .99f) u = at / l->sx + l->half;
+    return u;
+}
+
+/* The first column from x0 that lands in cell k or beyond; end when there is none before it. */
+static int live_from(const live_row_t *l, int k, int x0, int end)
+{
+    const float guess = (k - l->half) * l->sx + l->x - l->lean * l->ly - .5f;
+    int dx = guess <= x0 ? x0 : guess >= end ? end : (int)guess;
+    while (dx > x0 && live_u(l, dx - 1) >= k) dx--;
+    while (dx < end && live_u(l, dx) < k) dx++;
+    return dx;
+}
+
 static void paint_live(const render_t *r, uint16_t *fb, const render_op_t *op, rect_t c)
 {
     const float x = op->a / 4.0f, feet = op->b / 4.0f, sx = op->c / 1000.0f, sy = op->d / 1000.0f;
@@ -1424,15 +1593,33 @@ static void paint_live(const render_t *r, uint16_t *fb, const render_op_t *op, r
     uint16_t ink[INK_COLORS + 1];
     for (int i = 0; i < INK_COLORS; i++) ink[i + 1] = rgb565(INK[i]);
     ink[INK_COLORS] = rgb565(0x41895B);     /* the soft green over the night behind */
+    const int w = r->live_w, end = c.x1 + 1;
+    live_row_t l = { .x = x, .lean = lean, .per = 1 / sx, .sx = sx, .half = w / 2.0f };
     for (int y = c.y0; y <= c.y1; y++) {
         const float ly = y + .5f - feet, v = ly / sy + r->live_h;
         if (v < 0 || v >= r->live_h) continue;
         const uint8_t *row = r->ink + (r->live_y + (int)v) * INK_PX + r->live_x;
-        for (int dx = c.x0; dx <= c.x1; dx++) {
-            const float u = (dx + .5f - x + lean * ly) / sx + r->live_w / 2.0f;
-            if (u < 0 || u >= r->live_w) continue;
-            const int p = row[(int)u];
-            if (p) fb[y * SCREEN_PX + dx] = ink[p];
+        l.ly = ly;
+        /* the cells this row of the area can reach, with one to spare each side */
+        const float left = live_u(&l, c.x0) - 1, right = live_u(&l, c.x1) + 2;
+        int k = left <= 0 ? 0 : left >= w ? w : (int)left;
+        const int last = right <= 0 ? 0 : right >= w ? w : (int)right;
+        int done = -1, done_at = 0;     /* where the run before ended, in cells and on the screen */
+        while (k < last) {
+            /* nothing drawn: four cells at a time */
+            k = next_ink(row, k, last - 1);
+            if (k >= last) break;
+            const int p = row[k], from = k;
+            const uint32_t same = p * 0x01010101u;
+            while (k < last && row[k] == p && ((uintptr_t)(row + k) & 3)) k++;
+            if (!((uintptr_t)(row + k) & 3))
+                while (k + 4 <= last && *(const four_t *)(row + k) == same) k += 4;
+            while (k < last && row[k] == p) k++;
+            const int a = from == done ? done_at : live_from(&l, from, c.x0, end);
+            const int b = live_from(&l, k, a, end);
+            fill_run(&fb[y * SCREEN_PX + a], b - a, ink[p]);
+            done = k, done_at = b;
+            if (b >= end) break;
         }
     }
 }

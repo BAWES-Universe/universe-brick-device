@@ -14,6 +14,8 @@
 #include "reactions.h"
 #include "netview.h"
 #include "linkview.h"
+#include "living.h"
+#include "talkui.h"
 
 #define SCREEN_PX 466
 #define SCREEN_C 233
@@ -30,12 +32,9 @@
 /* the four pills of the controls screen, top to bottom */
 #define CONTROLS_WIFI_Y 170
 #define CONTROLS_QUIET_Y 232
-#define CONTROLS_SCENE_Y 294
-#define CONTROLS_LINK_Y 356
+#define CONTROLS_LINK_Y 294
 #define SEL_NONE (-1)
 #define SEL_HOME (-2)       /* the middle of the ring */
-
-typedef enum { SCENE_SUNSET, SCENE_NIGHT, SCENE_RAIN, SCENE_BLACK, SCENE_COUNT } scene_t;
 
 /* the apps are in ring order, starting at VIEW_FIRST_APP */
 typedef enum {
@@ -57,14 +56,36 @@ typedef struct {
     float x, y, vx, vy;
     float q, qv;            /* squash and its speed */
     float pet, tk;          /* how petted and how tickled */
-    int dir;                /* direction of the last fast stroke */
-    bool held, free, grab;
+    bool held, free, grab;  /* free: flying after a throw */
+    bool away, gliding;     /* off its place, by a finger or a tilt, until it has settled; then gliding back */
+    float tilt_x, tilt_y;   /* the tilt as the Brick feels it */
+    float held_s;           /* for how long a finger has had it */
+    float loose;            /* how much of a tilt's pull it feels, 0 to 1: a first tilt starts gently */
+    float thrown;           /* how much is left of a throw's speed, px/s */
+    float rest_x, rest_y, rest_s;       /* where it has been staying, and for how long */
+    double knock_at;        /* its last quiet knock on the rim */
 } brick_body_t;
 
 typedef struct {
-    bool on;
+    bool on, missed;         /* finger left the starting point */
+    uint16_t reach_ms;      /* one jump per touch in the sky, zero when done */
     float x, y, sx, sy, vx, vy, moved;
     double t_down, t_move, t_up;
+    float still;            /* seconds since it last moved */
+    float go_x, go_y;       /* where it set off from: where it came down, or last rested */
+    double go_at, there_at; /* and when; how long it has been about there */
+    /* in an app, a touch that began at the bottom edge: undecided, or a swipe up that leaves the app */
+    enum { EDGE_NONE, EDGE_WAIT, EDGE_SWIPE } edge;
+    float edge_s;           /* how long undecided */
+    /* what this touch has done to the Brick since then: see touch_on_brick */
+    float ax, ay, gx, gy;   /* where its last straight stretch ended, and which way that went */
+    float fx, fy;           /* its velocity the last time it was fast */
+    bool bent, turned;      /* it has changed direction; it has done so fast, which is a tickle */
+    bool talk, talk_spent;  /* began on a talk screen; and has done what it can there */
+    double turned_at;       /* and when it last did */
+    double held_at;         /* when it picked the Brick up, */
+    float hx, hy;           /* where that was, */
+    bool was_away;          /* and whether the Brick was off its place then */
 } brick_pointer_t;
 
 /* a falling square: a heart while petted, or confetti when the flying Brick hits something */
@@ -88,7 +109,6 @@ typedef struct world {
     int nbits;
 
     view_t view;
-    scene_t scene;
     int color;              /* index into BRICK_PAL: the Brick shown */
     int own_color;          /* the device's own, shown when it is not linked */
 
@@ -108,6 +128,21 @@ typedef struct world {
     linkui_t link;          /* linking to Universe: linkview.c */
     double clock;           /* steady seconds from the board, also while asleep */
     float gravity[3];       /* along the screen's x, y and out of its back, in g */
+    /* the living background: off until the board (or a test) says what it is */
+    struct {
+        living_t sky;       /* what the still picture shows */
+        uint16_t picture;   /* goes up when sky changes, so the picture is painted again */
+        uint16_t wear;      /* what the Brick has on */
+        uint8_t mood;       /* mood_t */
+        int8_t temp;        /* outside, or TEMP_UNKNOWN */
+        bool party;         /* the night of the new year */
+        outside_t outside;  /* as last told: life.c works the rest out from it */
+        bool have_sky, timed;
+        int64_t sky_at;     /* when sky was worked out, and for where */
+        float lat, lon;
+        float alone, yawn;  /* seconds left alone at night; how far through the yawn, 0 to 1 */
+        bool asleep;        /* dozed off for the night, the screen still on */
+    } living;
     bool in_hand;
 
     view_t resume;          /* where to go back to on waking */
@@ -117,7 +152,9 @@ typedef struct world {
     double wipe_at;
 
     bool button_seen_up, button_down;
+    bool button_woke;               /* this press woke the screen: as a short one it does nothing more */
     double button_since;
+    talkui_t talk;                  /* hold to talk: talkui.c */
 
     /* the app ring's icons on their way in or out; see world_icon() */
     struct {
@@ -126,6 +163,9 @@ typedef struct world {
         float from_u[APP_COUNT], from_s[APP_COUNT];     /* where each stood when this began */
     } icons;
     double hop_at;          /* the Brick's one small hop after the icons have gone back into it */
+
+    brick_face_t expression;    /* the face it wears between blinks, and for how long it has */
+    float expression_s;
 
     /* the cable and the battery, as last told to world_set_charge (percent is in app.ctl) */
     struct {
@@ -155,7 +195,7 @@ typedef struct world {
     } pose;
 } world_t;
 
-void world_init(world_t *w, scene_t scene, int color, uint32_t seed);
+void world_init(world_t *w, int color, uint32_t seed);
 void world_step(world_t *w, float dt);
 
 /* t is any steadily rising clock in seconds, used to tell taps and flings apart. */
@@ -173,8 +213,19 @@ bool world_low_battery(const world_t *w);
 void world_doze(world_t *w);
 /* Eyes open with a small bounce. Does nothing if it was not dozing. */
 void world_wake(world_t *w);
-/* The side button, read every frame. A short press moves between home, the ring and the game. */
+/* The side button, read every frame. A short press moves between home, the ring and the game; held
+   for TALKUI_HOLD_S, the Brick listens until it is let go. */
 void world_button(world_t *w, bool pressed, double t);
+/* The press the screen was woken by, still down: since when. */
+void world_button_woke(world_t *w, double since);
+/* This press of the side button is not to do anything more, not even when let go. */
+void world_button_forget(world_t *w);
+/* Hold to talk (talkui.c): what the board tells each frame, and what is asked of it in turn. */
+void world_set_talk(world_t *w, const talkin_t *in);
+void world_take_talk(world_t *w, talkask_t *out);
+void world_talk_off(world_t *w);                /* the power button: nothing more of it */
+bool world_talk_wants_wake(world_t *w);         /* true once: the answer is here and the screen dark */
+bool world_talking(const world_t *w);           /* a talk screen is up */
 /* Where an app sits on the ring. */
 void world_app_spot(int i, float *x, float *y);
 /* icon i of the app ring now: u is how far out it is (0 the middle, 1 its place) and size 0..1 and up */
@@ -190,6 +241,8 @@ void world_set_gravity(world_t *w, float x, float y, float z, bool in_hand);
 bool world_background(world_t *w, double clock, float dt);
 /* True when the app itself is a reason to stay awake, though nobody touches the screen. */
 bool world_busy(const world_t *w);
+/* Something on the glass is moving fast enough that a held-up frame would show. */
+bool world_moving_fast(const world_t *w);
 /* The drawing's memory, INK_PX * INK_PX bytes, blank or holding a kept drawing. */
 void world_set_ink(world_t *w, uint8_t *ink);
 /* Room for INK_PX * INK_PX more, where the page is copied as Draw is left, for saving. */

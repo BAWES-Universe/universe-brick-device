@@ -5,7 +5,8 @@ const path = require('path');
 const { chromium } = require('playwright');
 
 const root = path.join(__dirname, '..');
-const chars = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i));
+// the 95 printable characters, then a degree sign, which the firmware writes as character 127
+const chars = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).concat('\u00b0');
 const fonts = [['NOTE', 24, 500], ['CLOCK', 34, 700]];
 
 (async () => {
@@ -52,7 +53,7 @@ const fonts = [['NOTE', 24, 500], ['CLOCK', 34, 700]];
     const bytes = glyphs.flatMap(g => g.a);
     h += `static const uint8_t NET_A_${name}[] = {\n`;
     for (let i = 0; i < bytes.length; i += 32) h += bytes.slice(i, i + 32).join(',') + ',\n';
-    h += `};\nstatic const net_glyph_t NET_G_${name}[95] = {\n`;
+    h += `};\nstatic const net_glyph_t NET_G_${name}[96] = {\n`;
     for (const g of glyphs) { h += `    {${g.ox}, ${g.oy}, ${g.w}, ${g.h}, ${g.adv}, ${at}},\n`; at += g.a.length; }
     h += '};\n\n';
   }

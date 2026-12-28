@@ -7,6 +7,5 @@ sdkconfig.old
 
 # board backups hold your Wi-Fi password: never commit them
 *.bin
-!firmware/main/assets/*.bin
 backup/
 __pycache__/

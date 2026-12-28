@@ -34,16 +34,16 @@ static void sticker(render_t *r, int kind, int ink, float x, float y, float cell
     render_add(r, op, op.a - hw, op.b - hh, op.a + hw, op.b + hh);
 }
 
-/* five big stars going round its head while it is dizzy: the far ones behind it */
+/* three stars going round its head while it is dizzy: the far one behind it */
 static void dizzy_stars(render_t *r, const world_t *w, bool front)
 {
     if (w->dizzy <= 0 || w->view != VIEW_HOME) return;
     const float k = fminf(1, w->dizzy * 3), now = (float)fmod(w->now, 3600.0);
-    for (int i = 0; i < 5; i++) {
-        const float a = now * 4.6f + i * TAU_F / 5, d = sinf(a);
+    for (int i = 0; i < 3; i++) {
+        const float a = now * 4.6f + i * TAU_F / 3, d = sinf(a);
         if ((d > 0) != front) continue;
-        sticker(r, STICK_STAR, i % 2 ? INK_GOLD : i ? INK_MINT : INK_PINK, w->b.x + cosf(a) * 108, w->b.y - 140 + d * 30,
-                (3.5f + d * 1.1f) * k, .25f * sinf(now * 7 + i));
+        sticker(r, STICK_STAR, i == 1 ? INK_GOLD : i ? INK_MINT : INK_PINK, w->b.x + cosf(a) * 72, w->b.y - 140 + d * 20,
+                (2.0f + d * .6f) * k, .25f * sinf(now * 3 + i));
     }
 }
 

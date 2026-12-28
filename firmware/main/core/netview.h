@@ -9,6 +9,9 @@
 
 #include "setup.h"
 
+#define NET_QR_VERSION 10   /* holds the longest address a link gives: 200 characters */
+#define NET_QR_BYTES 408    /* qrcodegen_BUFFER_LEN_FOR_VERSION(10) */
+
 typedef enum { LINK_OFF, LINK_CONNECTING, LINK_ON, LINK_NO_INTERNET } net_link_t;
 
 typedef struct {
@@ -19,6 +22,9 @@ typedef struct {
     bool phone;                     /* a phone is on the Brick's own network */
     bool show_address, show_manual; /* what to add under the code when a phone needs help */
     char name[SETUP_NAME_ROOM], pass[SETUP_PASS_ROOM];  /* the Brick's own network, while open */
+    /* the code that joins it, NET_QR_BYTES from net_code_make: working one out takes longer than a
+       frame has, so the board does it off the drawing. NULL: the screen makes its own. */
+    const uint8_t *qr;
     bool time_known;
     char time[6];                   /* "10:45" */
 } netview_t;
@@ -44,6 +50,8 @@ struct world;
 struct render;
 struct render_op;
 
+/* The code that joins the network of this name and password, as the setup screen shows it. */
+bool net_code_make(const char *name, const char *pass, uint8_t qr[NET_QR_BYTES], uint8_t scratch[NET_QR_BYTES]);
 /* What the board knows now. */
 void world_set_net(struct world *w, const netview_t *v);
 /* The NETREQ_ bits asked since the last call, which are then forgotten. */

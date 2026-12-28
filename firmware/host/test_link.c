@@ -569,6 +569,67 @@ static void link_up(board_t *b, gw_t *g, int bricks, uint32_t seed)
     run(b, g, 10);
 }
 
+/* spoken turns go through the link: to the Brick in front, only while signed in, and end with the link */
+static size_t s_said_sound;
+static int s_released;
+
+static bool io_send_binary(void *ctx, const uint8_t *data, size_t len)
+{
+    (void)ctx;
+    (void)data;
+    s_said_sound += len;
+    return true;
+}
+
+static void io_release(void *ctx, uint8_t *rec)
+{
+    (void)ctx;
+    (void)rec;
+    s_released++;
+}
+
+static void spoken(void)
+{
+    static board_t b;
+    static gw_t g;
+    static talk_t talk;
+    static uint8_t rec[6000], sound[8000];
+    link_up(&b, &g, 2, 77);
+    b.l.io.send_binary = io_send_binary;
+    b.l.io.release = io_release;
+    link_set_talk(&b.l, &talk, sound, sizeof sound);
+    tick(&b, 100, true);
+    memset(rec, 5, sizeof rec);
+    b.n_out = 0;
+    link_talk(&b.l, rec, sizeof rec, 2);
+    CHECK(b.n_out == 1 && strstr(b.out[0], "{\"t\":\"turn\"") && strstr(b.out[0], "\"seat\":\"seat-"), "turn: %s", b.out[0]);
+    char m[300], turn[LINK_TURN_ROOM];
+    memcpy(turn, talk.turn, sizeof turn);
+    b.n_out = 0;
+    snprintf(m, sizeof m, "{\"t\":\"turn_go\",\"turn\":\"%s\",\"have\":0}", turn);
+    hear(&b, m);
+    while (talk_pump(&talk)) {}
+    CHECK(s_said_sound == sizeof rec && b.n_out == 1 && strstr(b.out[0], "turn_end"), "%zu bytes of sound", s_said_sound);
+    snprintf(m, sizeof m, "{\"t\":\"turn_state\",\"turn\":\"%s\",\"state\":\"heard\"}", turn);
+    hear(&b, m);
+    CHECK(s_released == 1 && !rec[0] && talk_view(&talk)->stage == TALKV_THINKING, "heard");
+    snprintf(m, sizeof m, "{\"t\":\"answer\",\"turn\":\"%s\",\"caption\":\"Yes.\",\"more\":false}", turn);
+    hear(&b, m);
+    static const uint8_t mp3[3] = { 1, 2, 3 };
+    char sha[LINK_DIGEST_ROOM];
+    link_digest_bytes(mp3, 3, sha);
+    snprintf(m, sizeof m, "{\"t\":\"sound\",\"turn\":\"%s\",\"bytes\":3,\"sha256\":\"%s\",\"format\":\"mp3\"}", turn, sha);
+    hear(&b, m);
+    link_binary(&b.l, mp3, 3);
+    snprintf(m, sizeof m, "{\"t\":\"sound_end\",\"turn\":\"%s\"}", turn);
+    hear(&b, m);
+    CHECK(talk_view(&talk)->sound_ready && !memcmp(sound, mp3, 3), "sound through the link");
+    link_request(&b.l, LINKREQ_UNLINK, 0);
+    CHECK(talk_view(&talk)->stage == TALKV_NONE && !sound[0], "unlinked: forgotten");
+    link_talk(&b.l, rec, sizeof rec, 2);
+    CHECK(talk_view(&talk)->reason == TALK_NOT_LINKED && s_released == 2, "not linked");
+}
+
 static void singles(void)
 {
     static board_t b;
@@ -1201,6 +1262,7 @@ static void mangled(void)
 int main(void)
 {
     singles();
+    spoken();
     mangled();
     const int steps = story(NOTHING, 0, 100);
     for (int trouble = POWER_CUT; trouble < N_TROUBLES; trouble++)

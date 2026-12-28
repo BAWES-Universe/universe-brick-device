@@ -8,7 +8,7 @@
 enum {
     OP_RECT, OP_LINE, OP_ELLIPSE, OP_RING, OP_BRICK, OP_WALL, OP_CLOUD, OP_PILL, OP_TEXT, OP_WIPE,
     OP_ARC, OP_GLYPH, OP_SPRITE, OP_TRI, OP_LIVE, OP_SPIN, OP_BLUR, OP_BARS,
-    OP_QR, OP_NETGLYPH, OP_GHOST, OP_STICKER, OP_RIPPLE, OP_HUB
+    OP_QR, OP_NETGLYPH, OP_STICKER, OP_RIPPLE, OP_HUB
 };
 
 #define TAU_F 6.2831853f
@@ -171,6 +171,12 @@ void apps_pill_faded(render_t *r, int cx, int cy, int width, int height, uint32_
 /* cut short with dots when wider than `width` */
 void apps_words_within(render_t *r, int font, const char *s, float width, float cx, float cy, uint32_t color);
 int apps_words_width(int font, const char *s);
+/* The first `bytes` of UTF-8 text in the caption's letters (FONT_MID's size, any Latin letter). */
+int apps_caption_width(const char *s, int bytes);
+void apps_caption(render_t *r, const char *s, int bytes, float cx, float cy, uint32_t color);
+
+/* from draw_talk.c: the whole picture while a talk screen is up */
+void talk_build_screen(render_t *r, const world_t *w);
 
 /* from draw_net.c */
 void net_build(render_t *r, const world_t *w);          /* VIEW_SETUP */
@@ -179,7 +185,10 @@ void net_paint(const render_t *r, uint16_t *fb, const render_op_t *op, rect_t cl
 
 int apps_bg_key(const world_t *w);
 /* returns the one colour it put there, or -1 if there is more than one */
-int32_t apps_load_bg(const world_t *w, uint16_t *bg, rect_t clip);
+uint16_t apps_bg_color(const world_t *w);
+/* The drawing's ink in one row of the still picture: whether there is any, and putting it in. */
+bool apps_has_ink(const world_t *w, int y, int x0, int x1);
+void apps_add_ink(const world_t *w, uint16_t *row, int y, int x0, int x1);
 void apps_paint(const render_t *r, uint16_t *fb, const render_op_t *op, rect_t clip);
 
 /* from draw_fun.c: what playing with the Brick has set off */

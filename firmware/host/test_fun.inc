@@ -16,7 +16,7 @@ static void fun_frame(world_t *w, const char *what, int f)
     CHECK(!fun_r.dropped, "%s %d: the drawing list filled up", what, f);
     CHECK(w->fun.nfx <= FX_MAX, "%s %d: %d stickers", what, f, w->fun.nfx);
     if (f % 3 || fun_stale) return;
-    render_init(&full, fb2, bg2, pc_load_scene);
+    render_init(&full, fb2, bg2);
     render_frame(&full, w);
     int stale = 0;
     for (int y = 0; y < SCREEN_PX; y++)
@@ -32,10 +32,10 @@ static void fun_frame(world_t *w, const char *what, int f)
 static world_t fun_world(void)
 {
     world_t w;
-    world_init(&w, SCENE_SUNSET, 0, 5);
+    world_init(&w, 0, 5);
     run(&w, 1, .016f);
     w.wipe_at = -9;
-    render_init(&fun_r, fun_fb, fun_bg, pc_load_scene);
+    render_init(&fun_r, fun_fb, fun_bg);
     render_frame(&fun_r, &w);
     fun_stale = 0;
     return w;
@@ -48,9 +48,68 @@ static int stickers(const world_t *w, int kind)
     return n;
 }
 
+static void test_reach(void)
+{
+    for (int sky = 0; sky <= 3; sky++) {
+        world_t w = fun_world();
+        sky_of(&w, sky);
+        render_reset(&fun_r);      /* start this scene with its own sky already painted */
+        world_touch_down(&w, 308, 80, w.now);
+        int touches = 0;
+        bool crouch = false, wink = false;
+        float highest = HOME_Y;
+        for (int i = 0; i < 130; i++) {
+            if (i < 100) world_touch_move(&w, 308 + i % 3, 80 - i % 4, w.now);
+            int rings = w.fun.nripple;
+            fun_frame(&w, "reach", i);
+            crouch |= i < 30 && w.pose.q > .10f;
+            wink |= w.pose.face == FACE_WINKY;
+            if (w.pose.y < highest) highest = w.pose.y;
+            if (rings < w.fun.nripple) {
+                touches++;
+                CHECK(i >= 42 && i <= 48 && w.pose.x > HOME_X + 40 && stickers(&w, STICK_SPARK) == 2,
+                      "contact in sky %d at %d, x %.1f", sky, i, w.pose.x);
+            }
+        }
+        CHECK(touches == 1 && wink && crouch && highest < HOME_Y - 20, "reach %d: %d contacts, wink %d, crouch %d, y %.1f",
+              sky, touches, wink, crouch, highest);
+        CHECK(!w.b.away && w.pose.y == HOME_Y && w.pose.x == HOME_X && !w.fun.nripple && !w.fun.nfx,
+              "did not land cleanly in sky %d", sky);
+        world_touch_up(&w, w.now);
+    }
+
+    world_t w = fun_world();
+    world_touch_down(&w, 233, 84, w.now);
+    run(&w, .21, .016f);
+    world_touch_up(&w, w.now);
+    run(&w, .57, .016f);
+    CHECK(w.pose.y == HOME_Y && !w.fun.nripple, "quick tap in sky made it jump");
+    world_touch_down(&w, 233, 84, w.now);
+    world_touch_move(&w, 250, 84, w.now + .05);
+    world_touch_move(&w, 233, 84, w.now + .1);
+    run(&w, .78, .016f);
+    CHECK(w.pose.y == HOME_Y && !w.fun.nripple, "jump after wandering out and back");
+    world_touch_move(&w, 233, 200, w.now);
+    world_touch_up(&w, w.now);
+    CHECK(w.view == VIEW_CONTROLS, "lost swipe down from sky");
+
+    w = fun_world();
+    world_touch_down(&w, 153, 80, w.now);
+    run(&w, .65, .032f);
+    CHECK(w.pose.y < HOME_Y - 60 && w.pose.x < HOME_X - 20, "no left jump at 31 fps");
+    world_touch_up(&w, w.now);
+    run(&w, .18, .032f);
+    CHECK(w.pose.y < HOME_Y && !w.fun.nripple, "missed touch teleported or rewarded");
+    world_doze(&w);
+    world_wake(&w);
+    run(&w, .8, .016f);
+    CHECK(!w.p.reach_ms && !w.fun.nripple && !w.fun.nfx, "reach survived doze");
+}
+
 static void test_fun(void)
 {
     sound_reset();
+    test_reach();
     /* tickled: giggles, then a fit that rolls it with tears, then out of breath */
     world_t w = fun_world();
     int has = 0, drops = 0, turned = 0, phew = 0;
@@ -63,7 +122,8 @@ static void test_fun(void)
         has |= stickers(&w, STICK_HA) || stickers(&w, STICK_HEE);
         if (f < 45) CHECK(!stickers(&w, STICK_DROP), "tears before the fit at %d", f);
         drops |= f < 144 && stickers(&w, STICK_DROP);
-        turned |= fabsf(w.pose.turn) > .4f;
+        turned |= fabsf(w.pose.turn) > .2f;
+        CHECK(fabsf(w.pose.turn) <= .36f && fabsf(w.pose.x - w.b.x) <= 20.5f, "rolls too far at %d", f);
         phew |= stickers(&w, STICK_PHEW);
     }
     CHECK(has && drops && turned && phew, "tickle: words %d tears %d rolls %d phew %d", has, drops, turned, phew);
@@ -104,7 +164,7 @@ static void test_fun(void)
     CHECK(boing && cross && over && wink, "pokes: boing %d cross %d over %d wink %d", boing, cross, over, wink);
     CHECK(w.pose.turn == 0, "did not land level: %.2f", (double)w.pose.turn);
 
-    /* thrown hard: smacks the rim, trails copies, and two hits leave it dizzy */
+    /* thrown hard: smacks the rim, and two hits leave it dizzy */
     w = fun_world();
     int bam = 0, dizzy = 0;
     for (int f = 0; f < 400; f++) {

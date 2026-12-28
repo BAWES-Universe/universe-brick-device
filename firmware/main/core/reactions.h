@@ -11,7 +11,6 @@
 
 #define FX_MAX 34           /* stickers on the screen at once */
 #define RIPPLE_MAX 6
-#define TRAIL 9             /* places remembered behind a thrown Brick */
 
 typedef struct {
     uint8_t kind, ink, back, aim;       /* STICK_ and INK_; back: behind the Brick; aim: points where it goes */
@@ -30,9 +29,7 @@ typedef struct {
     double phew_at, flip_at, wink_at, poke_at;
     double next_ha, next_drop, next_love, next_spark, next_z;
     bool big, wow, flipping;            /* a real laughing fit; the huge heart has been; a somersault */
-    uint8_t pokes, hits, turn;
-    float trail[TRAIL][2];
-    uint8_t ntrail;
+    uint8_t pokes, hits, turn;          /* hits: on the rim, with stars, by this throw */
 } fun_t;
 
 /* how the Brick looks this frame, filled by the world and changed by the reactions */

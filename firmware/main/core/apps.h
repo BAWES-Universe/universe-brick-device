@@ -16,7 +16,7 @@
 /* calculator signs */
 typedef enum { CALC_NONE, CALC_DIV, CALC_MUL, CALC_SUB, CALC_ADD } calc_op_t;
 
-typedef enum { LEVEL_QUIET, LEVEL_SET, LEVEL_RESET } level_say_t;
+typedef enum { LEVEL_QUIET, LEVEL_SET, LEVEL_RESET, LEVEL_RETRY } level_say_t;
 
 typedef struct {
     float x, y, vx, vy;             /* the ball, from the middle of the screen */
@@ -28,8 +28,14 @@ typedef struct {
     float hold, hand;               /* seconds in the middle, and of those in a hand */
     bool won;                       /* the confetti for this stay in the middle has been thrown */
     float best;                     /* longest time in the middle in a hand */
+    bool zeroed;                    /* near enough level to read 0 */
     float press;                    /* seconds the finger has rested; under zero: not counting */
     float take;                     /* seconds of readings still to average for a new level */
+    bool starting;                  /* just opened: the ball waits in the middle while the way it is held is read */
+    bool own_set;                   /* this visit's level is own, how it was held on opening; never kept */
+    float own[3];
+    float out;                      /* seconds the ball has been out of the middle */
+    bool shown_how;                 /* it has stayed in the middle once this visit: the hint has done its work */
     float sum[3];
     level_say_t say;
     float say_left, ring_age;
@@ -54,7 +60,10 @@ typedef struct {
 typedef struct {
     float left, total;              /* seconds */
     bool run, rim;                  /* rim: the finger is setting the time */
-    double end_at;                  /* on the steady clock, while running */
+    union {
+        double end_at;              /* on the steady clock, while running */
+        float dial;                 /* finger position in minutes, while setting */
+    };
 } focus_t;
 
 /* The drawing, one byte a pixel: 0 nothing, else a pen. Lives in the host's memory. */

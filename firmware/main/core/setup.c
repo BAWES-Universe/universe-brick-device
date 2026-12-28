@@ -72,6 +72,7 @@ int setup_submit(setup_t *s, const wifi_creds_t *creds)
     s->fail = FAIL_NONE;
     s->named = false;
     s->quiet_ms = 0;
+    s->back_ms = 0;
     enter(s, SETUP_TRYING);
     return ACT_CONNECT;
 }
@@ -81,6 +82,7 @@ static int fail(setup_t *s, setup_fail_t why)
     s->fail = (uint8_t)why;
     forget_trial(s);
     enter(s, SETUP_FAILED);
+    s->back_ms = SETUP_BACK_MS;
     return ACT_DROP;
 }
 
@@ -140,9 +142,31 @@ int setup_internet(setup_t *s)
     return ACT_SAVE;
 }
 
-int setup_tick(setup_t *s, uint32_t ms)
+/* When the remembered network is tried: see SETUP_REJOIN_MS. */
+static int remembered(setup_t *s, uint32_t ms)
 {
-    if (!setup_is_open(s)) return 0;
+    if (s->stage != SETUP_SHOW && s->stage != SETUP_PAGE && s->stage != SETUP_FAILED) return 0;
+    if (s->back_ms) {
+        if (ms < s->back_ms) {
+            s->back_ms -= ms;
+            return 0;
+        }
+        s->back_ms = 0;
+    } else {
+        if (s->stations) {
+            s->idle_ms = 0;
+            return 0;
+        }
+        s->idle_ms = add_ms(s->idle_ms, ms);
+        if (s->idle_ms < (s->retried ? SETUP_REJOIN_MS : SETUP_REJOIN_FIRST_MS)) return 0;
+    }
+    s->idle_ms = 0;
+    s->retried = true;
+    return ACT_REJOIN;
+}
+
+static int step(setup_t *s, uint32_t ms)
+{
     s->stage_ms = add_ms(s->stage_ms, ms);
     if (s->stage == SETUP_TRYING)
         return s->stage_ms >= SETUP_TRY_MS ? fail(s, s->reason ? setup_reason(s->reason) : FAIL_OTHER) : 0;
@@ -166,6 +190,13 @@ int setup_tick(setup_t *s, uint32_t ms)
     s->alone_ms = add_ms(s->alone_ms, ms);
     s->open_ms = add_ms(s->open_ms, ms);
     return s->alone_ms >= SETUP_ALONE_MS ? setup_close(s) : 0;
+}
+
+int setup_tick(setup_t *s, uint32_t ms)
+{
+    if (!setup_is_open(s)) return 0;
+    const int what = step(s, ms);
+    return what | remembered(s, ms);    /* nothing once closed: the stage is SETUP_OFF */
 }
 
 int setup_close(setup_t *s)

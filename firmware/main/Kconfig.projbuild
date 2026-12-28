@@ -7,4 +7,11 @@ menu "Brick"
             The one server a linked device talks to. Only wss:// is used. Left empty, the link screen
             says "Not ready yet".
 
+    config BRICK_WEATHER_URL
+        string "Address of the weather sheet (https://...)"
+        default ""
+        help
+            The one sheet of weather for all cities, the same for every device (weather/ in the source
+            folder makes it). Only https:// is used. Left empty, there is no weather and no request.
+
 endmenu

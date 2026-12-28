@@ -19,8 +19,10 @@
 
 #include "charge.h"
 #include "hands.h"
+#include "living.h"
 #include "measure.h"
 #include "sound.h"
+#include "memwatch.h"
 
 static const char *TAG = "measure";
 
@@ -42,20 +44,26 @@ static void joining_hand(world_t *w, int f)
     world_set_net(w, &v);
 }
 
-static const struct { const char *name; view_t view; hand_t hand; kind_t kind; bool song; } SCREEN[] = {
-    { "home untouched", VIEW_HOME, NULL, CLOCKED, false }, { "home dozing", VIEW_HOME, NULL, DOZING, false },
-    { "home", VIEW_HOME, home_hand, PLAIN, true }, { "app menu", VIEW_APPS, menu_hand, PLAIN, true },
-    { "balance", VIEW_BALANCE, NULL, TILTED, true }, { "draw", VIEW_DRAW, draw_hand, PLAIN, true },
-    { "music", VIEW_MUSIC, music_hand, PLAIN, true }, { "calculator", VIEW_CALC, calc_hand, PLAIN, true },
-    { "focus", VIEW_FOCUS, focus_hand, PLAIN, true }, { "spinner", VIEW_SPINNER, spin_hand, PLAIN, true },
-    { "spin slow", VIEW_SPINNER, spin_slow_hand, PLAIN, true }, { "spin change", VIEW_SPINNER, spin_change_hand, PLAIN, true },
-    { "spin fast", VIEW_SPINNER, spin_fast_hand, PLAIN, true },
-    { "flappy", VIEW_FLAPPY, flappy_hand, PLAIN, true }, { "bubbles", VIEW_BUBBLES, bubble_hand, PLAIN, true },
-    { "controls", VIEW_CONTROLS, volume_hand, PLAIN, true }, { "home clock", VIEW_HOME, clock_hand, CLOCKED, true },
-    { "wifi setup", VIEW_SETUP, joining_hand, PLAIN, true }, { "charging", VIEW_HOME, charging_hand, CHARGING, true },
-    { "tickled", VIEW_HOME, tickle_hand, PLAIN, true }, { "stroked", VIEW_HOME, stroke_hand, PLAIN, true },
-    { "poked", VIEW_HOME, poke_hand, PLAIN, true }, { "thrown", VIEW_HOME, throw_hand, PLAIN, true },
-    { "shaken", VIEW_HOME, shake_hand, PLAIN, true },
+static const struct { const char *name; view_t view; hand_t hand; kind_t kind; bool song; int sky; } SCREEN[] = {
+    { "home untouched", VIEW_HOME, NULL, CLOCKED, false, SKY_NONE }, { "home dozing", VIEW_HOME, NULL, DOZING, false, SKY_NONE },
+    { "home", VIEW_HOME, home_hand, PLAIN, true, SKY_NONE }, { "app menu", VIEW_APPS, menu_hand, PLAIN, true, SKY_NONE },
+    { "balance", VIEW_BALANCE, NULL, TILTED, true, SKY_NONE }, { "draw", VIEW_DRAW, draw_hand, PLAIN, true, SKY_NONE },
+    { "music", VIEW_MUSIC, music_hand, PLAIN, true, SKY_NONE }, { "calculator", VIEW_CALC, calc_hand, PLAIN, true, SKY_NONE },
+    { "focus", VIEW_FOCUS, focus_hand, PLAIN, true, SKY_NONE }, { "spinner", VIEW_SPINNER, spin_hand, PLAIN, true, SKY_NONE },
+    { "spin slow", VIEW_SPINNER, spin_slow_hand, PLAIN, true, SKY_NONE }, { "spin change", VIEW_SPINNER, spin_change_hand, PLAIN, true, SKY_NONE },
+    { "spin fast", VIEW_SPINNER, spin_fast_hand, PLAIN, true, SKY_NONE },
+    { "flappy", VIEW_FLAPPY, flappy_hand, PLAIN, true, SKY_NONE }, { "bubbles", VIEW_BUBBLES, bubble_hand, PLAIN, true, SKY_NONE },
+    { "controls", VIEW_CONTROLS, volume_hand, PLAIN, true, SKY_NONE }, { "home clock", VIEW_HOME, clock_hand, CLOCKED, true, SKY_NONE },
+    { "wifi setup", VIEW_SETUP, joining_hand, PLAIN, true, SKY_NONE }, { "charging", VIEW_HOME, charging_hand, CHARGING, true, SKY_NONE },
+    { "tickled", VIEW_HOME, tickle_hand, PLAIN, true, SKY_NONE }, { "stroked", VIEW_HOME, stroke_hand, PLAIN, true, SKY_NONE },
+    { "poked", VIEW_HOME, poke_hand, PLAIN, true, SKY_NONE }, { "thrown", VIEW_HOME, throw_hand, PLAIN, true, SKY_NONE },
+    { "shaken", VIEW_HOME, shake_hand, PLAIN, true, SKY_NONE },
+    /* home with something going on outside */
+    { "night", VIEW_HOME, home_hand, PLAIN, true, SKY_NIGHT }, { "rain", VIEW_HOME, home_hand, PLAIN, true, SKY_RAIN },
+    { "snow", VIEW_HOME, home_hand, PLAIN, true, SKY_SNOW }, { "thunder", VIEW_HOME, home_hand, PLAIN, true, SKY_STORM },
+    { "new year", VIEW_HOME, home_hand, PLAIN, true, SKY_PARTY },
+    { "new picture", VIEW_HOME, repaint_hand, PLAIN, true, SKY_NOON },
+    { "thrown snow", VIEW_HOME, throw_hand, PLAIN, true, SKY_SNOW }, { "thrown rain", VIEW_HOME, throw_hand, PLAIN, true, SKY_RAIN },
 };
 #define SCREENS ((int)(sizeof SCREEN / sizeof SCREEN[0]))
 
@@ -101,7 +109,7 @@ static void say_painters(int i)
 {
     static const char *const NAME[32] = {
         "rect", "line", "ellipse", "ring", "brick", "wall", "cloud", "pill", "word", "wipe", "arc", "glyph", "sprite",
-        "triangle", "drawing", "spinner", "blur", "bars", "qr", "netglyph", "ghost", "sticker", "ripple", "hub",
+        "triangle", "drawing", "spinner", "blur", "bars", "qr", "netglyph", "sticker", "ripple", "hub",
         [RENDER_STAT_STILL] = "still",
     };
     if (!s.tally.frames) return;
@@ -175,12 +183,55 @@ static void time_the_parts(esp_lcd_panel_handle_t panel, const uint16_t *picture
              WINDOW_W * WINDOW_LINES, (int)one, (int)four, (int)sixteen, (int)((sixteen - one) / 15));
 }
 
+/* ------------------------------------------------------------ the still picture */
+
+/*
+ * What making home's picture costs, for every drawing by day and by night: all of it, and the
+ * dearest of the slices it is made in (one a frame).
+ */
+static void time_the_pictures(void)
+{
+    static const struct { const char *name; place_t at; } LAND[] = {
+        { "Kuwait", { 29.38f, 47.99f, LAND_KUWAIT, GROUND_SEA, 1 } }, { "Dubai", { 25.2f, 55.27f, LAND_DUBAI, GROUND_SEA, 1 } },
+        { "Riyadh", { 24.71f, 46.68f, LAND_RIYADH, GROUND_SAND, 1 } }, { "Cairo", { 30.04f, 31.24f, LAND_CAIRO, GROUND_SAND, 1 } },
+        { "London", { 51.5f, -0.13f, LAND_LONDON, GROUND_GRASS, 0 } }, { "Paris", { 48.85f, 2.35f, LAND_PARIS, GROUND_GRASS, 0 } },
+        { "New York", { 40.71f, -74.0f, LAND_NEWYORK, GROUND_SEA, 0 } }, { "Beijing", { 39.9f, 116.4f, LAND_BEIJING, GROUND_GRASS, 0 } },
+        { "Tokyo", { 35.68f, 139.7f, LAND_TOKYO, GROUND_GRASS, 0 } }, { "town", { 30, 0, LAND_TOWN, GROUND_GRASS, 0 } },
+    };
+    uint16_t *picture = heap_caps_malloc(SCREEN_PX * SCREEN_PX * sizeof *picture, MALLOC_CAP_SPIRAM);
+    if (!picture) {
+        ESP_LOGW(TAG, "no memory for the picture test");
+        return;
+    }
+    for (size_t i = 0; i < sizeof LAND / sizeof *LAND; i++) {
+        int total[2], worst[2];
+        for (int night = 0; night < 2; night++) {
+            living_t sky = { 0 };
+            /* 24 December 2026, noon and nine in the evening where it is */
+            const int64_t noon = 1798113600 - (int64_t)(LAND[i].at.lon * 240);
+            living_sky(&sky, noon + night * 9 * 3600, &LAND[i].at);
+            total[night] = worst[night] = 0;
+            for (int y = 0; y < SCREEN_PX; y += PICTURE_ROWS) {
+                const int64_t t = esp_timer_get_time();
+                living_paint(&sky, picture, y, y + PICTURE_ROWS < SCREEN_PX ? y + PICTURE_ROWS - 1 : SCREEN_PX - 1);
+                const int took = (int)(esp_timer_get_time() - t);
+                total[night] += took;
+                if (took > worst[night]) worst[night] = took;
+            }
+            vTaskDelay(1);
+        }
+        ESP_LOGI(TAG, "picture, %s: day %d ms, dearest slice %.1f ms; night %d ms, dearest slice %.1f ms", LAND[i].name,
+                 (total[0] + 500) / 1000, (double)worst[0] / 1000, (total[1] + 500) / 1000, (double)worst[1] / 1000);
+    }
+    free(picture);
+}
+
 /* ------------------------------------------------------------ the run */
 
 static void set_up(int i)
 {
     world_t *w = &s_bench;
-    world_init(w, SCENE_SUNSET, 0, 5);
+    world_init(w, 0, 5);
     if (s.ink) memset(s.ink, 0, INK_PX * INK_PX);
     world_set_ink(w, s.ink);
     w->app.ctl.bright = MEASURE_BRIGHT;
@@ -192,6 +243,7 @@ static void set_up(int i)
     /* already turning while it settles, so that its first timed frame is like the rest */
     if (SCREEN[i].hand == spin_slow_hand || SCREEN[i].hand == spin_change_hand || SCREEN[i].hand == spin_fast_hand)
         SCREEN[i].hand(w, 0);
+    set_sky(w, SCREEN[i].sky);
     render_reset(s.screen->render);
     s.playing = false;
     s.screen_began = esp_timer_get_time();
@@ -231,6 +283,69 @@ static void say_worst(int i)
              (double)(100.0f * (float)c->pixels / (SCREEN_PX * SCREEN_PX)), s.worst.areas);
 }
 
+/*
+ * After the screens: each one opened from home, woken on, left for home, and home woken. The first
+ * frame of each is what a hand waits for.
+ */
+static const view_t OPENED[] = { VIEW_APPS, VIEW_BALANCE, VIEW_DRAW, VIEW_MUSIC, VIEW_CALC, VIEW_FOCUS, VIEW_SPINNER,
+                                 VIEW_FLAPPY, VIEW_BUBBLES, VIEW_CONTROLS, VIEW_SETUP };
+#define OPENS ((int)(sizeof OPENED / sizeof OPENED[0]))
+#define STEP_US 1200000     /* long enough for the circle to open and the screen to settle */
+
+static struct {
+    int at, step, len;
+    int64_t since;
+    bool taking;            /* the frame just begun is a first one */
+    char line[240];
+} o;
+
+static void finish(void);
+
+/* What the first frame was, asked for at the start of the one after it. */
+static void take_first(int64_t t)
+{
+    static const char *const WHAT[] = { "opened", "woken", "home again", "home woken" };
+    if (!o.taking) return;
+    o.taking = false;
+    const frame_cost_t *c = &s.screen->cost;
+    if (o.len < (int)sizeof o.line - 1)
+        o.len += snprintf(o.line + o.len, sizeof o.line - (size_t)o.len, "%s%s %u ms (list %.1f, paint %.1f, waits %.1f)",
+                          o.len ? "; " : "", WHAT[o.step - 2], (unsigned)((t - s.last + 500) / 1000),
+                          (double)c->list_us / 1000, (double)c->paint_us / 1000, (double)c->wait_us / 1000);
+}
+
+/* As waking does: the whole picture again, from nothing. */
+static void as_woken(void)
+{
+    s.screen->whole = true;
+    render_reset(s.screen->render);
+}
+
+static void open_step(int64_t t)
+{
+    world_t *w = &s_bench;
+    if (t - o.since < STEP_US) return;
+    o.since = t;
+    switch (o.step++) {
+    case 0:         /* home, as it lies */
+        world_init(w, 0, 5);
+        w->app.ctl.bright = MEASURE_BRIGHT;
+        world_set_ink(w, s.ink);
+        render_reset(s.screen->render);
+        return;
+    case 1: world_go(w, OPENED[o.at], 233, OPENED[o.at] == VIEW_APPS ? 440 : 233); break;
+    case 2: as_woken(); break;
+    case 3: world_go(w, VIEW_HOME, 233, 233); break;
+    case 4: as_woken(); break;
+    default:
+        ESP_LOGI(TAG, "first frames, %s: %s", world_view_name(OPENED[o.at]), o.line);
+        o.step = o.len = 0;
+        if (++o.at == OPENS) finish();
+        return;
+    }
+    o.taking = true;
+}
+
 /* Puts the real Brick back, as it was. */
 static void finish(void)
 {
@@ -250,7 +365,7 @@ static void finish(void)
     ESP_LOGI(TAG, "handing the screen back took %d ms", (int)((esp_timer_get_time() - began) / 1000));
     ESP_LOGI(TAG, "done: %d screens. Internal memory free %u, lowest %u", SCREENS,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+             (unsigned)memwatch_lowest());
 }
 
 /* What the previous frame did: it is over by the time the next one asks for its inputs. */
@@ -281,13 +396,14 @@ void measure_input(screen_in_t *in)
 {
     if (!s.running) return;
     const int64_t t = esp_timer_get_time();
-    count_frame(t);
+    if (s.at < SCREENS) count_frame(t);
+    else take_first(t);
     s.last = t;
 
     if (s.at < 0) {             /* the first frame */
         s.at = 0;
         set_up(0);
-    } else if (!s.playing && t - s.screen_began >= LEAD_US) {
+    } else if (s.at < SCREENS && !s.playing && t - s.screen_began >= LEAD_US) {
         s.playing = true;
         s.hand_frame = 0;
         s.tally = (tally_t){ 0 };
@@ -297,15 +413,23 @@ void measure_input(screen_in_t *in)
         say_painters(s.at);
         say_worst(s.at);
         if (++s.at == SCREENS) {
-            finish();
-            return;
+            s.playing = false;
+            o.at = o.step = o.len = 0;
+            o.since = t;
+        } else {
+            set_up(s.at);
         }
-        set_up(s.at);
     }
 
-    const kind_t kind = SCREEN[s.at].kind;
+    if (s.at == SCREENS) {
+        open_step(t);
+        if (!s.running) return;
+    }
+    const kind_t kind = s.at < SCREENS ? SCREEN[s.at].kind : PLAIN;
     in->shaken = false;
     in->moved = true;       /* stays awake, whatever the board feels */
+    in->lift = 0;
+    in->jolted = in->several = false;
     in->button = in->power_button = false;
     in->tilt_x = in->tilt_y = 0;
     in->gravity_x = in->gravity_y = 0;
@@ -344,13 +468,14 @@ void measure_input(screen_in_t *in)
 void measure_start(screen_t *screen, esp_lcd_panel_handle_t panel)
 {
     ESP_LOGW(TAG, "THIS IS THE TIMING BUILD, not the Brick's normal program. It plays by itself for about %d minutes.",
-             (int)((int64_t)SCREENS * (LEAD_US + PLAY_US) / 60000000) + 1);
+             (int)(((int64_t)SCREENS * (LEAD_US + PLAY_US) + (int64_t)OPENS * 6 * STEP_US) / 60000000) + 1);
 #if CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB
     ESP_LOGI(TAG, "instruction cache 32 KB, the drawing and packing loops in internal memory");
 #else
     ESP_LOGI(TAG, "instruction cache 16 KB, loops where the normal program has them");
 #endif
     time_the_parts(panel, screen->render->bg);
+    time_the_pictures();
 
     s.screen = screen;
     s.real = screen->world;
@@ -361,7 +486,7 @@ void measure_start(screen_t *screen, esp_lcd_panel_handle_t panel)
     screen->world = &s_bench;
     s.note = screen->board.note;
     screen->board.note = NULL;      /* its "left ..." lines would sit among these and read like results */
-    world_init(&s_bench, SCENE_SUNSET, 0, 5);
+    world_init(&s_bench, 0, 5);
     world_set_ink(&s_bench, s.ink);
     s_bench.app.ctl.bright = MEASURE_BRIGHT;
     sound_set_volume(0);

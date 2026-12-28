@@ -1,0 +1,67 @@
+/*
+ * What the battery did while the Brick was away from the cable: the level, how long the screen
+ * was lit and how long the chip slept, every quarter of an hour. Kept in the settings, so that a
+ * battery run flat still leaves its story. Plain C, tested on a computer.
+ *
+ * Nothing is added while the cable is in, so a night on the charger does not push out the day
+ * before it.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define DRAIN_MOST        128               /* 32 hours of quarters */
+#define DRAIN_EVERY_MS    (15 * 60 * 1000)
+#define DRAIN_LOW_MS      (5 * 60 * 1000)   /* closer together near the end */
+#define DRAIN_LOW_PERCENT 10
+#define DRAIN_MARK        0x4452            /* the kept bytes are this list */
+
+enum {                  /* why a line was written; the flags of drain_line_t */
+    DRAIN_START = 1,    /* the first after a start */
+    DRAIN_CABLE = 2,    /* the cable is in */
+    DRAIN_TIME = 4,     /* "at" is the time in UTC; else seconds since the start */
+    DRAIN_PLUGGED = 8,  /* the cable went in */
+    DRAIN_PULLED = 16,  /* the cable came out */
+};
+
+typedef struct {
+    uint32_t at;
+    uint8_t percent;
+    uint8_t lit;        /* percent of the time since the line before with the screen lit */
+    uint8_t slept;      /* and with the chip asleep */
+    uint8_t flags;
+} drain_line_t;
+
+typedef struct {
+    uint16_t mark, n;
+    drain_line_t line[DRAIN_MOST];      /* oldest first */
+} drain_t;
+
+/* What is being added up for the next line. Zeroed at the start. */
+typedef struct {
+    uint32_t ms, lit_ms, slept_ms;
+    bool started, cable;
+} drain_run_t;
+
+typedef struct {
+    uint32_t gap_ms;        /* since the last look */
+    uint32_t slept_ms;      /* of it, asleep */
+    bool lit;
+    bool cable;
+    int percent;            /* -1: not known, and then nothing is written */
+    uint32_t at;
+    bool time_known;
+} drain_in_t;
+
+/* The kept bytes as read: false, and an empty list, when they are not one. */
+bool drain_open(drain_t *d, size_t len);
+/* The bytes of it worth keeping */
+static inline size_t drain_len(const drain_t *d) { return offsetof(drain_t, line) + d->n * sizeof d->line[0]; }
+/* One look. True when a line was added: the list is to be kept. */
+bool drain_step(drain_t *d, drain_run_t *run, const drain_in_t *in);
+/* One line in words, for the log */
+void drain_words(const drain_line_t *l, char *out, size_t cap);
+/* The time since the cable last came out, in one sentence. False when there is nothing to say. */
+bool drain_summary(const drain_t *d, char *out, size_t cap);

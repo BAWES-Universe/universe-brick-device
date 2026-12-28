@@ -4,6 +4,7 @@
  * image. See link_net.h for the rules it keeps.
  */
 #include "link_net.h"
+#include "sleeper.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -24,23 +25,28 @@
 #include "nvs.h"
 #include "sdkconfig.h"
 
+#include "memwatch.h"
+
 #define TASK_STACK 8192             /* signing and reading messages */
 #define SOCKET_STACK 7168           /* the secure connection is made on the socket's own task */
 #define TASK_PRIORITY 3             /* below the screen */
 #define TICK_MS 100
+#define TICK_ASLEEP_MS 500      /* the chip may sleep: nothing is connected */
 #define SEND_WAIT_MS 5000
+#define WATCH_AFTER_MS 10000        /* how long after connecting the low point is still watched */
 #define NAMESPACE "link"
 #define MODEL "Brick with a round screen"
 
-typedef enum { EV_OPENED, EV_CLOSED, EV_MESSAGE, EV_REQUEST } ev_type_t;
+
+typedef enum { EV_OPENED, EV_CLOSED, EV_MESSAGE, EV_REQUEST, EV_BINARY, EV_TALK, EV_TALK_STOP, EV_TALK_DONE } ev_type_t;
 
 typedef struct {
     uint8_t type;
     uint8_t front;
-    uint16_t gen;           /* which connection it is about */
-    uint16_t len;
-    uint32_t requests;
-    char *text;             /* EV_MESSAGE: freed by the task */
+    uint16_t gen;           /* which connection it is about; EV_TALK: the turn's number */
+    uint32_t len;
+    uint32_t requests;      /* EV_TALK: the recording's seconds */
+    char *text;             /* EV_MESSAGE, EV_BINARY, EV_TALK: freed by the task, or with the turn */
 } ev_t;
 
 static QueueHandle_t s_queue;
@@ -54,21 +60,47 @@ static esp_websocket_client_handle_t s_socket;
 static atomic_uint s_gen;               /* goes up with each connection, so that old news is passed over */
 static char *s_in;                      /* a message arriving in pieces: the socket task's */
 static size_t s_in_len;
-static bool s_in_bad;
+static bool s_in_bad, s_in_binary;
+
+/* spoken turns: the turn and its sound are made on the first one, in slow memory */
+static talk_t *s_talk;
+static talkview_t *s_talk_view;         /* guarded by s_lock, like s_view */
+static const uint8_t *s_talk_sound;
+static uint16_t s_talk_id;              /* the link task's: the turn the view is about */
 
 static void say(const char *words)
 {
     ESP_LOGI("link", "%s", words);
 }
 
+/* A watch of the low point from "connecting" until a little after "connected", for the figure of
+   this stretch alone (see memwatch.h). */
+static bool s_watching;             /* the link task's, like the next */
+static int64_t s_watch_until_ms;    /* 0: not connected yet */
+
 /* free internal memory round the secure connection: the brief wants it known */
 static void memory(const char *when)
 {
-    ESP_LOGI("link", "%s: internal free %u, lowest %u, largest block %u, task stack to spare %u", when,
+    ESP_LOGI("link", "%s: internal free %u, lowest %s %u, largest block %u, task stack to spare %u", when,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             s_watching ? "while connecting" : "since start",
+             (unsigned)(s_watching ? memwatch_window() : memwatch_lowest()),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
+}
+
+static void watch_start(void)
+{
+    s_watch_until_ms = 0;
+    s_watching = memwatch_start();
+}
+
+static void watch_end(const char *when)
+{
+    if (!s_watching) return;
+    memory(when);
+    memwatch_stop();
+    s_watching = false;
 }
 
 /* ------------------------------------------------------------ the socket */
@@ -100,10 +132,11 @@ static void on_socket(void *arg, esp_event_base_t base, int32_t id, void *data)
         break;
     case WEBSOCKET_EVENT_DATA: {
         const esp_websocket_event_data_t *d = data;
-        if (d->op_code != 0x1 && d->op_code != 0x0) break;      /* pings and the like are the library's */
-        if (d->op_code == 0x1 && d->payload_offset == 0) {
+        if (d->op_code != 0x1 && d->op_code != 0x2 && d->op_code != 0x0) break;  /* pings are the library's */
+        if (d->op_code != 0x0 && d->payload_offset == 0) {
             s_in_len = 0;
             s_in_bad = false;
+            s_in_binary = d->op_code == 0x2;
         }
         if (d->data_len < 0 || s_in_len + (size_t)d->data_len > LINK_MSG_MAX) s_in_bad = true;
         if (!s_in_bad && d->data_len) {
@@ -114,8 +147,8 @@ static void on_socket(void *arg, esp_event_base_t base, int32_t id, void *data)
         e.text = heap_caps_malloc(s_in_len, MALLOC_CAP_SPIRAM);
         if (!e.text) break;
         memcpy(e.text, s_in, s_in_len);
-        e.len = (uint16_t)s_in_len;
-        e.type = EV_MESSAGE;
+        e.len = (uint32_t)s_in_len;
+        e.type = s_in_binary ? EV_BINARY : EV_MESSAGE;
         s_in_len = 0;
         post(&e);
         break;
@@ -126,6 +159,7 @@ static void on_socket(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 static void socket_drop(void)
 {
+    watch_end("connection ended early");
     if (!s_socket) return;
     s_gen++;            /* whatever it still has to say is passed over */
     esp_websocket_client_destroy(s_socket);
@@ -138,6 +172,7 @@ static bool io_open(void *ctx)
     (void)ctx;
     socket_drop();
     memory("connecting");
+    watch_start();
     const esp_websocket_client_config_t cfg = {
         .uri = CONFIG_BRICK_GATEWAY_URL,
         .crt_bundle_attach = esp_crt_bundle_attach,     /* the host's certificate is always checked */
@@ -171,6 +206,19 @@ static bool io_send(void *ctx, const char *text, size_t len)
 {
     (void)ctx;
     return s_socket && esp_websocket_client_send_text(s_socket, text, (int)len, pdMS_TO_TICKS(SEND_WAIT_MS)) == (int)len;
+}
+
+static bool io_send_binary(void *ctx, const uint8_t *data, size_t len)
+{
+    (void)ctx;
+    return s_socket && esp_websocket_client_send_bin(s_socket, (const char *)data, (int)len,
+                                                     pdMS_TO_TICKS(SEND_WAIT_MS)) == (int)len;
+}
+
+static void io_release(void *ctx, uint8_t *rec)
+{
+    (void)ctx;
+    free(rec);      /* talk.c wiped it */
 }
 
 /* ------------------------------------------------------------ what is remembered */
@@ -246,8 +294,9 @@ static void give_back(link_secrets_t *kept, link_bricks_t *bricks, QueueHandle_t
     free(bricks);
     free(s_link);
     free(s_view);
+    free(s_talk_view);
     free(s_in);
-    s_link = NULL, s_view = NULL, s_in = NULL;
+    s_link = NULL, s_view = NULL, s_talk_view = NULL, s_in = NULL;
     if (s_lock) vSemaphoreDelete(s_lock);
     s_lock = NULL;
     if (queue) vQueueDelete(queue);
@@ -273,6 +322,8 @@ static void publish(void)
     const linkview_t *v = link_view(s_link);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *s_view = *v;
+    if (s_talk && s_talk_view->rev != talk_view(s_talk)->rev) *s_talk_view = *talk_view(s_talk);
+    if (s_talk) s_talk_view->id = s_talk_id;
     xSemaphoreGive(s_lock);
 }
 
@@ -281,15 +332,55 @@ static bool has_address(void)
     return !strncmp(CONFIG_BRICK_GATEWAY_URL, "wss://", 6);      /* never an open connection */
 }
 
+/* false: no memory for talking */
+static bool talk_ready(void)
+{
+    if (s_talk) return true;
+    talk_t *t = heap_caps_calloc(1, sizeof *t, MALLOC_CAP_SPIRAM);
+    uint8_t *sound = heap_caps_malloc(LINK_NET_SOUND_CAP, MALLOC_CAP_SPIRAM);
+    if (!t || !sound) {
+        free(t);
+        free(sound);
+        say("not enough memory for talking");
+        return false;
+    }
+    link_set_talk(s_link, t, sound, LINK_NET_SOUND_CAP);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_talk_sound = sound;
+    s_talk = t;
+    xSemaphoreGive(s_lock);
+    return true;
+}
+
+/* the recording of turn e->gen, which is this function's until the turn has it */
+static void talk_take(ev_t *e)
+{
+    s_talk_id = e->gen;
+    if (talk_ready()) {
+        link_talk(s_link, (uint8_t *)e->text, e->len, e->requests);
+        e->text = NULL;         /* the turn's now */
+        return;
+    }
+    memset(e->text, 0, e->len);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_talk_view->id = s_talk_id;
+    s_talk_view->stage = TALKV_FAILED;
+    s_talk_view->reason = TALK_FAILED_THERE;
+    xSemaphoreGive(s_lock);
+}
+
 static void link_task(void *arg)
 {
     (void)arg;
+    bool sending = false;
     for (;;) {
         ev_t e;
-        if (xQueueReceive(s_queue, &e, pdMS_TO_TICKS(TICK_MS)) == pdTRUE) {
+        /* a recording on its way goes a piece at a time, with what arrives heard in between */
+        if (xQueueReceive(s_queue, &e, sending ? 0 : pdMS_TO_TICKS(sleeper_sleepy() ? TICK_ASLEEP_MS : TICK_MS)) == pdTRUE) {
             const bool current = e.gen == (uint16_t)s_gen;
             if (e.type == EV_OPENED && current) {
                 memory("connected");
+                s_watch_until_ms = esp_timer_get_time() / 1000 + WATCH_AFTER_MS;
                 link_opened(s_link);
             } else if (e.type == EV_CLOSED && current) {
                 socket_drop();
@@ -298,10 +389,20 @@ static void link_task(void *arg)
                 link_message(s_link, e.text, e.len);
             } else if (e.type == EV_REQUEST) {
                 link_request(s_link, e.requests, e.front);
+            } else if (e.type == EV_BINARY && current) {
+                link_binary(s_link, (const uint8_t *)e.text, e.len);
+            } else if (e.type == EV_TALK) {
+                talk_take(&e);
+            } else if (e.type == EV_TALK_STOP && s_talk) {
+                talk_stop(s_talk);
+            } else if (e.type == EV_TALK_DONE && s_talk) {
+                talk_done(s_talk);
             }
             free(e.text);
         }
         link_tick(s_link, esp_timer_get_time() / 1000, s_can, has_address());
+        if (s_watch_until_ms && esp_timer_get_time() / 1000 >= s_watch_until_ms) watch_end("10 s after connecting");
+        sending = s_talk && talk_pump(s_talk);
         publish();
     }
 }
@@ -326,17 +427,19 @@ void link_net_start(void)
 
     s_link = heap_caps_calloc(1, sizeof *s_link, MALLOC_CAP_SPIRAM);
     s_view = heap_caps_calloc(1, sizeof *s_view, MALLOC_CAP_SPIRAM);
+    s_talk_view = heap_caps_calloc(1, sizeof *s_talk_view, MALLOC_CAP_SPIRAM);
     s_in = heap_caps_malloc(LINK_MSG_MAX, MALLOC_CAP_SPIRAM);
     link_secrets_t *kept = heap_caps_calloc(1, sizeof *kept, MALLOC_CAP_SPIRAM);
     link_bricks_t *bricks = heap_caps_calloc(1, sizeof *bricks, MALLOC_CAP_SPIRAM);
     s_lock = xSemaphoreCreateMutex();
     QueueHandle_t queue = xQueueCreate(16, sizeof(ev_t));
-    if (!s_link || !s_view || !s_in || !kept || !bricks || !s_lock || !queue) {
+    if (!s_link || !s_view || !s_talk_view || !s_in || !kept || !bricks || !s_lock || !queue) {
         say("not enough memory for linking");
         give_back(kept, bricks, queue);
         return;
     }
-    const link_io_t io = { .open = io_open, .close = io_close, .send = io_send, .keep_secrets = io_keep_secrets,
+    const link_io_t io = { .open = io_open, .close = io_close, .send = io_send, .send_binary = io_send_binary,
+                           .release = io_release, .keep_secrets = io_keep_secrets,
                            .keep_bricks = io_keep_bricks, .keep_front = io_keep_front, .wipe = io_wipe, .note = io_note, .rng = io_rng };
     const load_t keys = load("keys", kept, sizeof *kept);
     if (keys == NOT_READ) {
@@ -383,6 +486,57 @@ bool link_net_view(linkview_t *out)
     if (!s_queue) return false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = *s_view;
+    xSemaphoreGive(s_lock);
+    return true;
+}
+
+uint16_t link_net_talk(const uint8_t *file, size_t len, unsigned seconds)
+{
+    static uint16_t last;       /* the caller's task only */
+    if (!s_queue || !s_running || !file || !len) return 0;
+    uint8_t *copy = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+    if (!copy) return 0;
+    memcpy(copy, file, len);
+    if (!++last) last = 1;
+    const ev_t e = { .type = EV_TALK, .gen = last, .len = (uint32_t)len, .requests = seconds, .text = (char *)copy };
+    /* not post(): a recording that is not taken is wiped before it is let go */
+    if (xQueueSend(s_queue, &e, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        memset(copy, 0, len);
+        free(copy);
+        return 0;
+    }
+    return last;
+}
+
+size_t link_net_talk_sound(uint16_t id, uint8_t *out, size_t cap)
+{
+    if (!s_queue) return 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const size_t len = s_talk_sound && s_talk_view->id == id && s_talk_view->sound_ready && s_talk_view->sound_len <= cap
+                           ? s_talk_view->sound_len : 0;
+    xSemaphoreGive(s_lock);
+    /* Outside the lock, which the screen waits on: the sound is only written again for a new turn, and
+       only the caller's task starts one. */
+    if (len) memcpy(out, s_talk_sound, len);
+    return len;
+}
+
+static void talk_event(ev_type_t type)
+{
+    if (!s_queue || !s_running) return;
+    const ev_t e = { .type = (uint8_t)type };
+    post(&e);
+}
+
+void link_net_talk_stop(void) { talk_event(EV_TALK_STOP); }
+
+void link_net_talk_done(void) { talk_event(EV_TALK_DONE); }
+
+bool link_net_talk_view(talkview_t *out)
+{
+    if (!s_queue) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = *s_talk_view;
     xSemaphoreGive(s_lock);
     return true;
 }

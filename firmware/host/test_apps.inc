@@ -11,7 +11,7 @@ static void tap(world_t *w, float x, float y)
 static world_t in_app(view_t v)
 {
     world_t w;
-    world_init(&w, SCENE_SUNSET, 0, 7);
+    world_init(&w, 0, 7);
     world_go(&w, v, SCREEN_C, SCREEN_C);
     return w;
 }
@@ -84,6 +84,56 @@ static void test_calc(void)
     CHECK(!strcmp(keys(&w, "="), "0.3"), "0.1 + 0.2 showed %s", w.app.calc.s);
 }
 
+static void test_focus_dial(void)
+{
+    world_t w = in_app(VIEW_FOCUS);
+    const focus_t *f = &w.app.focus;
+    world_touch_down(&w, 232, 29, 0);
+    CHECK(f->left == 3600, "just left of the top: %.0f", f->left);
+    world_touch_move(&w, 233, 29, .02);
+    world_touch_move(&w, 240, 29, .04);
+    CHECK(f->left == 3600, "crossing the top lost the hour: %.0f", f->left);
+    world_touch_move(&w, 211, 30, .06);
+    CHECK(f->left == 59 * 60, "back one minute: %.0f", f->left);
+    world_touch_up(&w, .08);
+
+    world_touch_down(&w, 233, 29, .1);
+    world_touch_move(&w, 232, 29, .12);
+    CHECK(f->left == 60, "crossing back gained an hour: %.0f", f->left);
+    world_touch_move(&w, 437, 233, .14);
+    world_touch_move(&w, 437, 245, .16);   /* just past halfway to 16 */
+    CHECK(f->left == 900, "wobble changed 15: %.0f", f->left);
+    world_touch_move(&w, 437, 249, .18);
+    world_touch_move(&w, 437, 243, .20);
+    CHECK(f->left == 960, "wobble changed 16: %.0f", f->left);
+    world_touch_move(&w, 233, 240, .22);
+    world_touch_up(&w, .24);
+    CHECK(f->left == 960 && f->total == 960 && !f->run && !f->rim, "slipped inside: %.0f", f->left);
+
+    for (int i = 1; i <= 60; i++) {
+        const float a = TAU_F * i / 60 - TAU_F / 4;
+        if (i == 1) world_touch_down(&w, 254, 30, .3);
+        else world_touch_move(&w, SCREEN_C + cosf(a) * 204, SCREEN_C + sinf(a) * 204, .3 + i * .016);
+        CHECK(f->left == i * 60, "turning to %d gave %.0f", i, f->left);
+    }
+    world_touch_up(&w, 1.3);
+
+    /* Another whole turn past either stop, then back exactly as far. */
+    for (int sign = -1; sign <= 1; sign += 2) {
+        const float stop = sign < 0 ? 60 : 3600;
+        const double start = sign < 0 ? 2 : 5;
+        world_touch_down(&w, sign < 0 ? 233 : 232, 29, start);
+        for (int i = 1; i <= 120; i++) {
+            const float a = sign * TAU_F * (i <= 60 ? i : 120 - i) / 60 - TAU_F / 4;
+            world_touch_move(&w, SCREEN_C + cosf(a) * 204, SCREEN_C + sinf(a) * 204, start + i * .016);
+            CHECK(f->left == stop, "past the %.0f s stop at step %d: %.0f", stop, i, f->left);
+        }
+        world_touch_move(&w, sign < 0 ? 275 : 191, 33, start + 2);
+        CHECK(f->left == (sign < 0 ? 120 : 3480), "stuck at %.0f", f->left);
+        world_touch_up(&w, start + 2.1);
+    }
+}
+
 static void test_focus(void)
 {
     world_t w = in_app(VIEW_FOCUS);
@@ -113,6 +163,7 @@ static void test_focus(void)
     CHECK(w.view == VIEW_FOCUS && w.nbits > 0, "woke to view %d with %d bits", w.view, w.nbits);
     tap(&w, SCREEN_C, 262);
     CHECK(f->run && fabsf(f->left - 60) < .1f, "tap after the end should start again: %.1f", f->left);
+    test_focus_dial();
 }
 
 /* the device held at so many degrees: right is to the right, down is towards the bottom edge */
@@ -146,65 +197,215 @@ static float rig_frame(rig_t *g, float (*deg)(double), float down)
     }
 }
 
-static double s_turn;       /* when the swing or the lean begins */
+static double s_turn;       /* when the tilt begins */
+static double s_base;       /* how the device is held, in degrees */
+
+/* A hand held as still as one can: it trembles 8 to 12 times a second by .15 of a degree, and the
+   pulse in it rocks it by a quarter of a degree a little more than once a second. */
+static float hand_deg(double t)
+{
+    return (float)(s_base + .15 * sin(t * 6.2832 * (10 + 2 * sin(t))) + .25 * sin(t * 6.2832 * 1.2));
+}
+static float hand_down(double t) { return (float)(.15 * sin(t * 6.2832 * 9 + 1) + .25 * sin(t * 6.2832 * 1.2 + 2)); }
 static float flat_deg(double t) { (void)t; return 0; }
 static float held_deg(double t) { (void)t; return 3.3f; }
-static float swing_deg(double t) { return t < s_turn ? 0 : 10; }
-static float lean_deg(double t) { return t < s_turn ? 0 : fminf(8, (float)(t - s_turn) * 4); }
+/* a quick tilt: there in a seventh of a second */
+static float swing_deg(double t) { return t < s_turn ? 0 : fminf(10, (float)(t - s_turn) * 70); }
+static float lean_deg(double t) { return t < s_turn ? 0 : fminf(8, (float)(t - s_turn)); }
+
+/* like rig_frame, with the other direction moving too */
+static void rig_hand(rig_t *g)
+{
+    for (;;) {
+        if (g->next_read <= g->next_frame) {
+            const float x = sinf(hand_deg(g->next_read) * 3.14159265f / 180),
+                        y = sinf(hand_down(g->next_read) * 3.14159265f / 180);
+            float n[3];
+            for (int i = 0; i < 3; i++) n[i] = (frand(-1, 1) + frand(-1, 1) + frand(-1, 1)) * g->noise / 1000;
+            motion_feed(&g->motion, y + n[0], x + n[1], sqrtf(1 - x * x - y * y) + n[2], .01f);
+            g->next_read += .01;
+            continue;
+        }
+        world_set_gravity(&g->w, g->motion.gravity_x, g->motion.gravity_y, g->motion.face_z, true);
+        world_step(&g->w, 1.0f / 60);
+        g->next_frame += 1.0 / 60;
+        return;
+    }
+}
+
+/* Balance measuring from flat, as if it had been opened lying on a table */
+static world_t in_balance(void)
+{
+    world_t w = in_app(VIEW_BALANCE);
+    w.app.bal.starting = false;
+    w.app.bal.take = 0;
+    return w;
+}
+
+static void rig_start(rig_t *g)
+{
+    memset(g, 0, sizeof *g);
+    motion_init(&g->motion);
+    g->w = in_balance();
+    g->noise = 2.5f;
+    g->next_frame = 1.0 / 60;
+}
+
+static void test_level_centre(void)
+{
+    /* Count visible twitches, including a ball that keeps changing by just one pixel. */
+    const uint32_t saved = seed;
+    const double held = s_base, turn = s_turn;
+    static const float angles[] = { .6f, .7f, 2.45f, 8 };
+    static rig_t g;
+    const balance_t *b = &g.w.app.bal;
+    for (int k = 0; k < 4; k++) {
+        rig_start(&g);
+        seed = 191;
+        s_base = angles[k];
+        for (int i = 0; i < 180; i++) rig_hand(&g);
+        int moved = 0;
+        for (int i = 0; i < 900; i++) {
+            const float x = floorf(b->x + .5f), y = floorf(b->y + .5f);
+            rig_hand(&g);
+            moved += x != floorf(b->x + .5f) || y != floorf(b->y + .5f);
+        }
+        CHECK(moved < 15 && b->shown_tenths > 0, "held at %.2f: %d changes in 15 s, reads %d",
+              s_base, moved, b->shown_tenths);
+    }
+    rig_start(&g);
+    seed = 191;
+    for (int i = 0; i < 120; i++) rig_frame(&g, flat_deg, 0);
+    s_turn = g.next_read;
+    for (int i = 0; i < 19; i++) rig_frame(&g, swing_deg, 0);
+    CHECK(b->x >= 90, "quick tilt after 19 frames: %.1f", b->x);
+    s_base = held;
+    s_turn = turn;
+    seed = saved;
+
+    world_t w = in_balance();
+    b = &w.app.bal;
+    hold_at(&w, 0, 0, true);
+    run(&w, 1, .016f);
+    hold_at(&w, .58f, 0, true);
+    run(&w, .2f, .016f);
+    CHECK(b->shown_tenths == 6, "still showing zero at %.2f degrees", b->deg);
+    hold_at(&w, 10, 0, true);
+    run(&w, 1, .016f);
+    tap(&w, 150, 150);
+    hold_at(&w, 13, 0, true);
+    run(&w, .55f, .016f);
+    hold_at(&w, 10, 0, true);
+    run(&w, .4f, .016f);
+    CHECK(!w.app.level_set && b->take > 0, "used readings from before the hand settled");
+    run(&w, .8f, .016f);
+    CHECK(w.app.level_set && b->deg < .1f && hypotf(b->x, b->y) < .5f, "centre missed by %.2f", b->deg);
+    /* a hand that sways by a third of a degree, or by a whole one, still sets it, near its middle */
+    for (int k = 0; k < 2; k++) {
+        const float sway = k ? .8f : .35f;
+        world_t hand = in_balance();
+        tap(&hand, 150, 150);
+        for (int i = 0; i < 150; i++) {
+            const float t = (float)i * .016f;
+            hold_at(&hand, 4 + sway * (.6f * sinf(2.5f * t) + .4f * sinf(9.4f * t)), 0, true);
+            world_step(&hand, .016f);
+        }
+        hold_at(&hand, 4, 0, true);
+        run(&hand, 1, .016f);
+        CHECK(hand.app.level_set && hand.app.bal.deg < sway, "a hand swaying %.2f: set %d, %.2f off", (double)sway,
+              hand.app.level_set, (double)hand.app.bal.deg);
+    }
+    float kept[3];
+    memcpy(kept, w.app.level, sizeof kept);
+    for (int missing = 0; missing <= 1; missing++) {
+        tap(&w, 150, 150);
+        for (int i = 0; i < 150; i++) {
+            if (missing) world_set_gravity(&w, 0, 0, 0, true);
+            else hold_at(&w, i % 2 ? 6 : 12, 0, true);
+            world_step(&w, .016f);
+        }
+        CHECK(b->take <= 0 && b->say == LEVEL_RETRY && b->say_left > 0 &&
+              w.app.level_set && !memcmp(kept, w.app.level, sizeof kept), "invalid calibration %d", missing);
+    }
+}
 
 static void test_level_feel(void)
 {
     static rig_t g;
-    double worst_swing = 0, worst_lean = 0, over = 0;
+    const balance_t *b = &g.w.app.bal;
+
+    /* in a still hand the ball stays put and the number does not change */
+    static const double base[5] = { 0, 1, 2.45, 3.3, 8 };
+    double worst_travel = 0, worst_number = 0;
+    for (int k = 0; k < 5; k++) {
+        s_base = base[k];
+        rig_start(&g);
+        for (int i = 0; i < 180; i++) rig_hand(&g);
+        float x0 = 999, x1 = -999, y0 = 999, y1 = -999;
+        int n0 = 9999, n1 = -9999;
+        for (int i = 0; i < 900; i++) {
+            rig_hand(&g);
+            const float x = floorf(b->x + .5f), y = floorf(b->y + .5f);
+            x0 = fminf(x0, x), x1 = fmaxf(x1, x), y0 = fminf(y0, y), y1 = fmaxf(y1, y);
+            if (b->shown_tenths < n0) n0 = b->shown_tenths;
+            if (b->shown_tenths > n1) n1 = b->shown_tenths;
+        }
+        CHECK(x1 - x0 <= 2 && y1 - y0 <= 2 && n1 - n0 <= 1, "a still hand at %g degrees: %g x %g px, number %d to %d",
+              base[k], (double)(x1 - x0), (double)(y1 - y0), n0, n1);
+        worst_travel = fmax(worst_travel, fmaxf(x1 - x0, y1 - y0));
+        worst_number = fmax(worst_number, n1 - n0);
+    }
+
+    /* a quick tilt of 10 degrees: nearly there soon, gliding, hardly past, with no jump */
+    double slowest = 0, over = 0, step = 0, kink = 0;
     for (int k = 0; k < 10; k++) {      /* the change falls at every moment of a frame */
-        memset(&g, 0, sizeof g);
-        motion_init(&g.motion);
-        g.w = in_app(VIEW_BALANCE);
-        g.noise = 2.5f;
-        g.next_frame = 1.0 / 60;
-        for (int i = 0; i < 60; i++) rig_frame(&g, flat_deg, 0);
+        rig_start(&g);
+        for (int i = 0; i < 120; i++) rig_frame(&g, flat_deg, 0);
         s_turn = g.next_read + k * .0017;
-        const double first_read = g.next_read + (k ? .01 : 0);      /* the first reading that sees it */
         const float target = floorf(bal_reach(10) + .5f);
         double got = -1;
-        for (int i = 0; i < 40; i++) {
+        float before = 0, moved = 0;
+        for (int i = 0; i < 90; i++) {
             const float x = rig_frame(&g, swing_deg, 0);
-            if (got < 0 && x >= target * .9f) got = g.next_frame - 1.0 / 60;
+            if (got < 0 && x >= target * .9f) got = g.next_frame - 1.0 / 60 - s_turn;
             over = fmax(over, (x - target) / target);
+            step = fmax(step, x - before);
+            kink = fmax(kink, fabsf((x - before) - moved));
+            moved = x - before;
+            before = x;
         }
-        CHECK(got >= 0, "a swing never reached the glass");
-        if (got - first_read > worst_swing) worst_swing = got - first_read;
-
-        /* a slow lean: how far behind the true angle the ball runs, as time */
-        for (int i = 0; i < 90; i++) rig_frame(&g, flat_deg, 0);
-        s_turn = g.next_read;
-        for (int i = 0; i < 110; i++) {
-            const float x = rig_frame(&g, lean_deg, 0);
-            const double t = g.next_frame - 1.0 / 60 - s_turn;
-            /* the time the true angle last stood where the ball now is */
-            float lo = 0, hi = 8;
-            for (int n = 0; n < 20; n++) {
-                const float mid = (lo + hi) / 2;
-                if (bal_reach(mid) < x) lo = mid;
-                else hi = mid;
-            }
-            if (t > .5 && t < 1.9 && t - lo / 4 > worst_lean) worst_lean = t - lo / 4;
-        }
+        if (got < 0) got = 99;
+        slowest = fmax(slowest, got);
     }
-    CHECK(worst_swing <= .060, "a swing reaches the glass after %.0f ms", worst_swing * 1000);
-    CHECK(over <= .05, "a swing overshoots by %.1f%%", over * 100);
-    CHECK(worst_lean <= .130, "a slow lean trails by %.0f ms", worst_lean * 1000);
+    CHECK(slowest <= .35, "a tilt of 10 degrees is 90%% there after %.0f ms", slowest * 1000);
+    CHECK(over <= .03, "it overshoots by %.1f%%", over * 100);
+    CHECK(step <= 14 && kink <= 6, "it jumps: %g px in a frame, changing by %g", step, kink);
+
+    /* turned slowly, a degree a second: it follows without sticking or jumping */
+    rig_start(&g);
+    for (int i = 0; i < 120; i++) rig_frame(&g, flat_deg, 0);
+    s_turn = g.next_read;
+    float before = 0, back = 0, most = 0;
+    int stood = 0, longest = 0;
+    for (int i = 0; i < 9 * 60; i++) {
+        const float x = rig_frame(&g, lean_deg, 0);
+        most = fmaxf(most, x - before);
+        back = fmaxf(back, before - x);
+        const double t = i / 60.0;
+        stood = x == before ? stood + 1 : 0;
+        if (t > 2 && t < 8 && stood > longest) longest = stood;
+        before = x;
+    }
+    CHECK(most <= 2 && back <= 1 && longest <= 45, "a slow turn: %g px at once, %g back, stood %d frames",
+          (double)most, (double)back, longest);
+    CHECK(fabsf(before - floorf(bal_reach(8) + .5f)) <= 2, "a slow turn ended at %g", (double)before);
 
     /* lying on a table, with the sensor's noise, the ball does not tremble */
-    memset(&g, 0, sizeof g);
-    motion_init(&g.motion);
-    g.w = in_app(VIEW_BALANCE);
-    g.noise = 2.5f;
-    g.next_frame = 1.0 / 60;
-    for (int i = 0; i < 90; i++) rig_frame(&g, held_deg, 2.1f);
+    rig_start(&g);
+    for (int i = 0; i < 180; i++) rig_frame(&g, held_deg, 2.1f);
     float lo = 999, hi = -999;
     int moves = 0;
-    float before = rig_frame(&g, held_deg, 2.1f);
+    before = rig_frame(&g, held_deg, 2.1f);
     for (int i = 0; i < 600; i++) {
         const float x = rig_frame(&g, held_deg, 2.1f);
         lo = fminf(lo, x), hi = fmaxf(hi, x);
@@ -212,13 +413,101 @@ static void test_level_feel(void)
         before = x;
     }
     CHECK(hi - lo <= 2 && moves < 30, "trembles: %g px of travel, %d steps in 10 s", (double)(hi - lo), moves);
-    printf("  level: a swing on the glass in %.0f ms, past it %.1f%%, a slow lean %.0f ms behind, %g px of tremble\n",
-           worst_swing * 1000, over * 100, worst_lean * 1000, (double)(hi - lo));
+    printf("  level: still hand %g px and %g tenths, a quick tilt 90%% in %.0f ms, past it %.1f%%, at most %g px a frame\n",
+           worst_travel, worst_number, slowest * 1000, over * 100, step);
+
+    /* within half a degree it settles into the middle and reads 0 */
+    world_t w = in_balance();
+    hold_at(&w, .35f, .2f, true);
+    run(&w, 2, .016f);
+    CHECK(fabsf(w.app.bal.x) < .5f && fabsf(w.app.bal.y) < .5f && w.app.bal.shown_tenths == 0, "near level: %.1f %.1f, %d",
+          w.app.bal.x, w.app.bal.y, w.app.bal.shown_tenths);
+    hold_at(&w, 1, 0, true);
+    run(&w, 1, .016f);
+    CHECK(w.app.bal.x > 7 && w.app.bal.x < 11 && w.app.bal.shown_tenths == 10, "one degree: %.1f, %d", w.app.bal.x,
+          w.app.bal.shown_tenths);
+
+    /* a tap sets the level from after the finger has gone, and the ball glides to the middle */
+    w = in_balance();
+    hold_at(&w, 10, 0, true);
+    run(&w, 1, .016f);
+    tap(&w, 100, 100);
+    hold_at(&w, 13, 2, true);           /* the tap tips it, for a moment */
+    run(&w, .2f, .016f);
+    hold_at(&w, 10, 0, true);
+    float far = w.app.bal.x, jump = 0;
+    for (int i = 0; i < 100; i++) {
+        world_step(&w, 1.0f / 60);
+        jump = fmaxf(jump, far - w.app.bal.x);
+        far = w.app.bal.x;
+    }
+    CHECK(w.app.level_set && fabsf(w.app.bal.x) < .5f && jump < 14 && w.app.bal.deg < .1f,
+          "set level: ball %.1f, jumped %.1f, %.2f degrees off", w.app.bal.x, (double)jump, w.app.bal.deg);
+    test_level_centre();
+}
+
+/* Opened in a hand, the ball starts in the middle whatever the angle; what was set by hand is not touched */
+static void test_balance_opens(void)
+{
+    static const float at[][2] = { { 35, 0 }, { 60, 20 }, { -20, 50 }, { 0, 0 }, { 3, 0 }, { 80, 0 } };
+    for (size_t k = 0; k < sizeof at / sizeof *at; k++)
+        for (int hand = 0; hand < 3; hand++) {      /* still; swaying a degree; never settling */
+            world_t w = in_app(VIEW_BALANCE);
+            const balance_t *b = &w.app.bal;
+            const float sway = hand == 0 ? 0 : hand == 1 ? .8f : 7;
+            float farthest = 0;
+            int i = 0;
+            for (; i < 200 && b->starting; i++) {
+                const float t = (float)i * .016f;
+                hold_at(&w, at[k][0] + sway * (.6f * sinf(2.5f * t) + .4f * sinf(9.4f * t)), at[k][1], true);
+                world_step(&w, .016f);
+                farthest = fmaxf(farthest, hypotf(b->x, b->y));
+            }
+            CHECK(!b->starting && i * .016f < (hand ? 2.3f : .95f) && farthest < 3, "opening %d %d took %.2f s, ball %.1f",
+                  (int)k, hand, i * .016, (double)farthest);
+            hold_at(&w, at[k][0], at[k][1], true);
+            run(&w, 1, .016f);
+            CHECK(hypotf(b->x, b->y) < (hand == 2 ? BAL_EDGE * .5f : 46), "opened %d %d with the ball %.1f out", (int)k, hand,
+                  (double)hypotf(b->x, b->y));
+            CHECK(!w.app.level_set && !w.app.level_used, "opening kept a level");
+            CHECK(b->own_set == (at[k][0] > 4 || at[k][0] < -4) || hand == 2, "opening %d: from %s", (int)k, b->own_set ? "the hand" : "flat");
+            if (hand) continue;
+            CHECK(!b->shown_how, "the hint went before it was done");
+            run(&w, 2.5f, .016f);
+            CHECK(b->shown_how && b->won, "three seconds in the ring");
+            const float mine = at[k][0] + (at[k][0] > 50 ? -15 : 15);
+            hold_at(&w, mine, at[k][1], true);
+            run(&w, 2, .016f);
+            CHECK(hypotf(b->x, b->y) > 50 && b->out > 1, "tilted from there: %.1f", (double)b->x);
+            tap(&w, 150, 150);
+            run(&w, 1.5f, .016f);
+            CHECK(w.app.level_set && !b->own_set && hypotf(b->x, b->y) < 1, "a tap then sets it for good");
+            world_go(&w, VIEW_HOME, 0, 0);
+            run(&w, 1, .016f);
+            world_go(&w, VIEW_BALANCE, 0, 0);       /* opened near the level set by hand: that one is used, to the degree */
+            hold_at(&w, mine + 2, at[k][1], true);
+            run(&w, 2, .016f);
+            CHECK(!b->own_set && b->deg > 1.5f && b->deg < 2.5f, "the set level was not used: %.2f", (double)b->deg);
+        }
+    /* a finger during the opening ends it at once; no reading at all ends it too */
+    world_t w = in_app(VIEW_BALANCE);
+    hold_at(&w, 40, 0, true);
+    run(&w, .4f, .016f);
+    world_touch_down(&w, 150, 150, w.now);
+    run(&w, .1f, .016f);
+    CHECK(!w.app.bal.starting && hypotf(w.app.bal.x, w.app.bal.y) < 46, "a finger while opening");
+    w = in_app(VIEW_BALANCE);
+    for (int i = 0; i < 150; i++) {
+        world_set_gravity(&w, 0, 0, 0, true);
+        world_step(&w, .016f);
+    }
+    CHECK(!w.app.bal.starting && hypotf(w.app.bal.x, w.app.bal.y) < 1, "no reading");
 }
 
 static void test_balance(void)
 {
-    world_t w = in_app(VIEW_BALANCE);
+    test_balance_opens();
+    world_t w = in_balance();
     balance_t *b = &w.app.bal;
     hold_at(&w, 0, 0, true);
     run(&w, 4, .016f);
@@ -227,9 +516,9 @@ static void test_balance(void)
     CHECK(!w.app.level_used, "a level nobody set");
 
     /* its place follows the original level's scale: far for a small tilt, then ever less */
-    static const float deg[6] = { 2, 5, 10, 20, 45, 60 }, share[6] = { .19f, .39f, .61f, .79f, 1, 1 };
-    for (int i = 0; i < 6; i++)
-        CHECK(fabsf(bal_reach(deg[i]) - share[i] * BAL_EDGE) < .5f, "%g degrees: %.1f px", (double)deg[i],
+    static const float deg[7] = { 1, 2, 5, 10, 20, 45, 60 }, px[7] = { 9, 20, 58, 100, 155, BAL_EDGE, BAL_EDGE };
+    for (int i = 0; i < 7; i++)
+        CHECK(fabsf(bal_reach(deg[i]) - px[i]) < .5f, "%g degrees: %.1f px", (double)deg[i],
               (double)bal_reach(deg[i]));
     float last = 0, was = -1;
     for (float a = .05f; a < 45; a += .05f) {       /* rising all the way, with no kink */
@@ -245,7 +534,7 @@ static void test_balance(void)
         world_step(&w, 1.0f / 60);
         farthest = fmaxf(farthest, b->x);
     }
-    const float ten = .61f * BAL_EDGE;
+    const float ten = .51f * BAL_EDGE;
     CHECK(fabsf(b->x - ten) < 2.5f && fabsf(b->y) < 1 && abs(b->shown_tenths - 100) <= 1, "10 degrees: %.1f %.1f, %d",
           b->x, b->y, b->shown_tenths);
     CHECK(farthest < ten * 1.05f, "past it by %.1f px", (double)(farthest - ten));
@@ -257,12 +546,12 @@ static void test_balance(void)
     hold_at(&w, 12, 8, true);
     run(&w, 1, .016f);
     tap(&w, 100, 100);
-    run(&w, 1.2f, .016f);
+    run(&w, 1.8f, .016f);      /* the finger clears, the reading is taken, the ball glides in */
     CHECK(w.app.level_set && w.app.level_used && b->say == LEVEL_SET && b->say_left > 0, "tap did not set level");
     CHECK(hypotf(b->x, b->y) < 2 && b->deg < .5f, "after the tap: %.1f %.1f, %.1f degrees", b->x, b->y, b->deg);
     hold_at(&w, 22, 8, true);
     run(&w, 1, .016f);
-    CHECK(b->x > 105 && fabsf(b->y) < 20, "right of the set level: %.1f %.1f", b->x, b->y);
+    CHECK(b->x > 90 && fabsf(b->y) < 20, "right of the set level: %.1f %.1f", b->x, b->y);
 
     /* held still for a second: true level again, and letting go then does not set it */
     hold_at(&w, 12, 8, true);
@@ -291,7 +580,7 @@ static void test_balance(void)
         const float s = sinf(10 * .01745f), c = cosf(10 * .01745f);
         world_set_gravity(&w, s, way[i][1] * c, way[i][2] * c, true);
         run(&w, 1, .016f);
-        CHECK(fabsf(b->x - .61f * BAL_EDGE) < 3 && fabsf(b->y) < 3, "way %d, 10 degrees right: %.1f %.1f", i, b->x, b->y);
+        CHECK(fabsf(b->x - .51f * BAL_EDGE) < 3 && fabsf(b->y) < 3, "way %d, 10 degrees right: %.1f %.1f", i, b->x, b->y);
     }
 
     /* set level upright, then turned right over: at the edge, not in the middle */
@@ -321,7 +610,7 @@ static void test_balance(void)
     level_kept_t k;
     world_keep_level(&w, &k);
     world_t again;
-    world_init(&again, SCENE_SUNSET, 0, 7);
+    world_init(&again, 0, 7);
     world_restore_level(&again, &k);
     CHECK(again.app.level_set && again.app.level_used && fabsf(again.app.level[2] + 1) < .001f
           && fabsf(again.app.bal.best - best) < .01f, "restore level");
@@ -329,7 +618,7 @@ static void test_balance(void)
 
     /* a best saved by the older app, before the level had a record of its own */
     kept_t old = { .balance_best_ms = 5000, .bright = 80 }, back;
-    world_init(&again, SCENE_SUNSET, 0, 7);
+    world_init(&again, 0, 7);
     world_restore(&again, &old);
     world_keep_level(&again, &k);
     world_keep(&again, &back);
@@ -341,12 +630,12 @@ static void test_balance(void)
     /* older firmware put back for a while, a longer hold there, then this one again */
     old.balance_best_ms = 9000;
     k.best_ms = 5000;
-    world_init(&again, SCENE_SUNSET, 0, 7);
+    world_init(&again, 0, 7);
     world_restore(&again, &old);
     world_restore_level(&again, &k);
     CHECK(fabsf(again.app.bal.best - 9) < .01f, "the longer hold was lost: %.1f", again.app.bal.best);
     k.best_ms = 12000;
-    world_init(&again, SCENE_SUNSET, 0, 7);
+    world_init(&again, 0, 7);
     world_restore(&again, &old);
     world_restore_level(&again, &k);
     CHECK(fabsf(again.app.bal.best - 12) < .01f, "the record's own best: %.1f", again.app.bal.best);
@@ -374,7 +663,7 @@ static void test_draw(void)
     static uint8_t ink[INK_PX * INK_PX], back[INK_PX * INK_PX], packed[16000];
     memset(ink, 0, sizeof ink);
     world_t w;
-    world_init(&w, SCENE_SUNSET, 0, 7);
+    world_init(&w, 0, 7);
     world_set_ink(&w, ink);
     world_go(&w, VIEW_DRAW, 0, 0);
     CHECK(w.app.draw.any, "no sample drawing");
@@ -435,7 +724,7 @@ static void test_draw(void)
     CHECK(!w.app.draw.any && !inked(ink, 233, 218), "the sample came back over a cleared page");
     const size_t cleared = ink_pack(ink, packed, sizeof packed);
     world_t again;
-    world_init(&again, SCENE_SUNSET, 0, 7);
+    world_init(&again, 0, 7);
     world_set_ink(&again, ink);
     CHECK(cleared && world_load_ink(&again, packed, cleared), "a cleared page was not kept");
     world_go(&again, VIEW_DRAW, 0, 0);
@@ -499,7 +788,7 @@ static void test_bubbles(void)
     bubbles_t *bb = &w.app.bubbles;
     CHECK(bb->n > 30 && bb->n <= BUBBLE_MAX, "%d bubbles", bb->n);
     w.wipe_at = -9;
-    render_init(&r, fb, bg, pc_load_scene);
+    render_init(&r, fb, bg);
     render_frame(&r, &w);
 
     /* a finger going 100 pixels a frame misses none: one pass along each row */
@@ -543,7 +832,7 @@ static void test_bubbles(void)
     CHECK(!r.dropped, "the drawing list filled up (%u dropped)", (unsigned)r.dropped);
     static uint16_t fb2[SCREEN_PX * SCREEN_PX], bg2[SCREEN_PX * SCREEN_PX];
     static render_t full;
-    render_init(&full, fb2, bg2, pc_load_scene);
+    render_init(&full, fb2, bg2);
     render_frame(&full, &w);
     int rings = 0;      /* the ring left by a popped bubble, at its left edge */
     for (int i = 0; i < bb->n; i++) rings += fb2[bb->b[i].y * SCREEN_PX + bb->b[i].x - 23] != fb2[bb->b[i].y * SCREEN_PX + bb->b[i].x];
@@ -556,7 +845,7 @@ static void test_bubbles(void)
     CHECK(bubbles_left(bb) == bb->n, "no new sheet to pop");
     for (int i = 0; i < bb->n - 5; i++) tap(&w, bb->b[i].x, bb->b[i].y);
     w.wipe_at = -9;
-    render_init(&part, fb3, bg3, pc_load_scene);
+    render_init(&part, fb3, bg3);
     render_frame(&part, &w);
     CHECK(!part.dropped, "the drawing list filled up (%u dropped)", (unsigned)part.dropped);
     for (int i = bb->n - 5; i < bb->n; i++) {
@@ -656,7 +945,7 @@ static void test_spinner(void)
     s->dizzy = 0;
     for (int i = 0; i < 2; i++) {
         s->a = .7f + (float)i * 6.2831853f / 3;
-        render_init(&r[i], fb[i], bg[i], pc_load_scene);
+        render_init(&r[i], fb[i], bg[i]);
         render_frame(&r[i], &w);
     }
     CHECK(!memcmp(fb[0], fb[1], sizeof fb[0]), "a third of a turn on it looks different");
@@ -672,7 +961,7 @@ static void test_spinner(void)
             a += (double)(r[0].rects[j].x1 - r[0].rects[j].x0 + 1) * (r[0].rects[j].y1 - r[0].rects[j].y0 + 1);
         if (a > most) most = a;
         if (i % 9 == 0) {
-            render_init(&r[1], fb[1], bg[1], pc_load_scene);
+            render_init(&r[1], fb[1], bg[1]);
             render_frame(&r[1], &w);
             int n = 0;
             for (int p = 0; p < SCREEN_PX * SCREEN_PX; p++) {
@@ -680,6 +969,26 @@ static void test_spinner(void)
                 n += fb[0][p] != fb[1][p] && dx * dx + dy * dy <= 235.8f * 235.8f;
             }
             CHECK(!n, "frame %d: %d pixels differ from a full redraw", i, n);
+        }
+    }
+    /* Every fade step, changing either the palette or the strength, on and off a narrow strip.
+       At radius 48 only the arms reach the first ring, never the weights. */
+    const float share = asinf(28.0f / 48) * 3 / (TAU_F / 2);
+    const rect_t all = { 0, 0, SCREEN_PX - 1, SCREEN_PX - 1 };
+    for (int step = 1; step <= 12; step++) {
+        for (int j = 0; j < BRICK_COLORS; j++) {
+            render_op_t op = render_op_new(OP_BLUR, 0, step / 12.0f);
+            op.color = (step & 1) ? j : BRICK_COLORS - 1 - j;
+            memset(fb, 0, sizeof fb);
+            apps_paint(&r[0], fb[0], &op, all);
+            for (int x = 0; x < SCREEN_PX; x += 19) {
+                rect_t piece = { x, 0, x + 18 < SCREEN_PX ? x + 18 : SCREEN_PX - 1, SCREEN_PX - 1 };
+                apps_paint(&r[1], fb[1], &op, piece);
+            }
+            uint16_t expected = 0;
+            blend(&expected, rgb565(BRICK_PAL[op.color][3]), (int)(op.alpha * share));
+            CHECK(fb[0][SCREEN_C * SCREEN_PX + SCREEN_C + 48] == expected, "stale blur %d/%d", step, j);
+            CHECK(!memcmp(fb[0], fb[1], sizeof fb[0]), "split blur %d/%d", step, j);
         }
     }
     printf("  spinner turning: at most %.0f%% of the screen in a frame\n", 100 * most / (SCREEN_PX * SCREEN_PX));
@@ -701,7 +1010,7 @@ static void test_bubbles_and_controls(void)
     world_keep(&w, &k);
     k.pet[0] = 11, k.pet[1] = 22, k.pet[2] = 33;
     world_t again;
-    world_init(&again, SCENE_SUNSET, 0, 7);
+    world_init(&again, 0, 7);
     world_restore(&again, &k);
     CHECK(again.app.ctl.bright == 40 && again.app.ctl.volume == 0 && again.app.ctl.quiet
           && again.app.ctl.up_votes == -3, "restore");
@@ -709,7 +1018,7 @@ static void test_bubbles_and_controls(void)
     world_keep(&again, &back);
     CHECK(back.pet[0] == 11 && back.pet[1] == 22 && back.pet[2] == 33, "the old Pet numbers were lost");
     memset(&k, 0, sizeof k);
-    world_init(&again, SCENE_SUNSET, 0, 7);
+    world_init(&again, 0, 7);
     world_restore(&again, &k);
     CHECK(again.app.ctl.bright == 95, "nothing saved must mean the usual");
 
@@ -728,10 +1037,6 @@ static void test_bubbles_and_controls(void)
     CHECK(c->volume == 0, "volume %d", c->volume);
     tap(&w, SCREEN_C, CONTROLS_QUIET_Y);
     CHECK(c->quiet, "quiet");
-    for (int i = 1; i <= SCENE_COUNT; i++) {
-        tap(&w, SCREEN_C, CONTROLS_SCENE_Y);
-        CHECK((int)w.scene == i % SCENE_COUNT && w.view == VIEW_CONTROLS, "scene pill %d: %d", i, w.scene);
-    }
     tap(&w, SCREEN_C, CONTROLS_LINK_Y);
     CHECK(w.view == VIEW_CONTROLS, "no Wi-Fi, no link pill");
     world_touch_down(&w, SCREEN_C, 380, 2);
@@ -754,6 +1059,119 @@ static void test_bubbles_and_controls(void)
     world_go(&w, VIEW_MUSIC, 0, 0);
     tap(&w, SCREEN_C, 358);
     CHECK(!music_playing(), "pause");
+}
+
+/* a finger from (x, y) going by (dx, dy) in so many seconds; lifted at the end */
+static void swipe_by(world_t *w, float x, float y, float dx, float dy, float seconds)
+{
+    const int n = (int)(seconds / .016f + .5f);
+    world_touch_down(w, x, y, w->now);
+    for (int i = 1; i <= n; i++) {
+        world_step(w, .016f);
+        world_touch_move(w, x + dx * i / n, y + dy * i / n, w->now);
+    }
+    world_touch_up(w, w->now);
+    world_step(w, .016f);
+}
+
+/* A swipe up from the bottom edge leaves every app and does nothing else in it. */
+static void test_leave_by_swipe(void)
+{
+    for (int v = VIEW_FIRST_APP; v < VIEW_FIRST_APP + APP_COUNT; v++) {
+        for (int x = 173; x <= 293; x += 30) {
+            for (int slant = -80; slant <= 80; slant += 40) {
+                world_t w = in_app((view_t)v);
+                swipe_by(&w, x, 440, slant, -180, .25f);
+                CHECK(w.view == VIEW_APPS, "app %d: a swipe from %d by %d stayed", v, x, slant);
+                CHECK(!w.p.on, "app %d: the finger acts on the menu", v);
+            }
+        }
+        world_t w = in_app((view_t)v);
+        swipe_by(&w, SCREEN_C, 455, 0, v == VIEW_FLAPPY ? -180 : -80, .1f);
+        CHECK(w.view == VIEW_APPS, "app %d: a short quick one stayed", v);
+        w = in_app((view_t)v);
+        swipe_by(&w, SCREEN_C, 450, 0, -180, 1.4f);
+        CHECK(w.view == VIEW_APPS, "app %d: a slow one stayed", v);
+
+        w = in_app((view_t)v);
+        swipe_by(&w, SCREEN_C, 440, 0, -100, .8f);
+        CHECK(w.view == (view_t)v, "app %d: left by a half-hearted one", v);
+        w = in_app((view_t)v);
+        /* a stroke that starts inside, even just above the edge, is the app's however far it goes */
+        for (int y = 380; y <= 424; y += 11) {
+            swipe_by(&w, SCREEN_C, y, 10, -250, .2f);
+            CHECK(w.view == (view_t)v, "app %d: left by a swipe from %d", v, y);
+            w = in_app((view_t)v);
+        }
+        w = in_app((view_t)v);
+        swipe_by(&w, 173, 425, 130, -20, .25f);
+        CHECK(w.view == (view_t)v, "app %d: left by a sideways one", v);
+        w = in_app((view_t)v);
+        tap(&w, SCREEN_C, 440);
+        CHECK(w.view == (view_t)v, "app %d: left by a tap", v);
+        w = in_app((view_t)v);
+        swipe_by(&w, SCREEN_C, 20, 0, 420, .3f);
+        CHECK(w.view == (view_t)v, "app %d: left by a swipe down", v);
+    }
+
+    /* what the app would have made of the finger */
+    world_t w = in_app(VIEW_FOCUS);
+    swipe_by(&w, 260, 440, 0, -160, .25f);
+    CHECK(w.app.focus.left == 1500 && !w.app.focus.run, "leaving set the timer to %.0f", w.app.focus.left);
+    w = in_app(VIEW_FOCUS);
+    swipe_by(&w, 260, 440, 0, -60, .5f);
+    CHECK(w.app.focus.left == 1500, "half a swipe set the timer to %.0f", w.app.focus.left);
+    w = in_app(VIEW_CALC);
+    swipe_by(&w, 195, 440, 0, -170, .25f);
+    CHECK(!strcmp(w.app.calc.s, "0") && w.view == VIEW_APPS, "leaving pressed a key: %s", w.app.calc.s);
+    w = in_app(VIEW_SPINNER);
+    swipe_by(&w, 300, 430, 0, -170, .2f);
+    CHECK(w.app.spin.v == 0, "leaving turned the spinner");
+
+    /* the flying game: quick strokes up from "Tap to fly", and sloppy taps at the very edge in flight */
+    for (int x = 133; x <= 333; x += 20)
+        for (int y = 375; y <= 415; y += 5) {
+            w = in_app(VIEW_FLAPPY);
+            swipe_by(&w, x, y, 15, -160, .12f);
+            CHECK(w.view == VIEW_FLAPPY && w.game.run, "a stroke up from %d,%d left the game", x, y);
+        }
+    for (int far = 20; far <= 140; far += 20) {
+        w = in_app(VIEW_FLAPPY);
+        tap(&w, SCREEN_C, 300);
+        swipe_by(&w, SCREEN_C, 452, 0, -far, .08f);
+        CHECK(w.view == VIEW_FLAPPY, "%d px in flight left the game", far);
+    }
+    w = in_app(VIEW_FLAPPY);
+    tap(&w, SCREEN_C, 300);
+    swipe_by(&w, SCREEN_C, 452, 0, -230, .25f);
+    CHECK(w.view == VIEW_APPS, "a long swipe did not leave the game");
+
+    /* and the edge still is the app's for a tap, a hold and a sideways drag */
+    w = in_app(VIEW_FOCUS);
+    tap(&w, SCREEN_C, SCREEN_C + 204);
+    CHECK(w.app.focus.left == 1800, "a tap at the bottom of the rim: %.0f", w.app.focus.left);
+    w = in_app(VIEW_FOCUS);
+    world_touch_down(&w, SCREEN_C, SCREEN_C + 204, w.now);
+    for (int i = 0; i < 30; i++) world_step(&w, .016f);
+    CHECK(w.app.focus.left == 1800 && w.app.focus.rim, "a hold there: %.0f", w.app.focus.left);
+    world_touch_move(&w, SCREEN_C, SCREEN_C + 60, w.now);
+    CHECK(w.view == VIEW_FOCUS, "a finger that is the app's left it");
+    w = in_app(VIEW_FOCUS);
+    world_touch_down(&w, SCREEN_C, SCREEN_C + 204, w.now);
+    for (int i = 1; i <= 90; i++) {      /* round the rim from the bottom to the left, a quarter turn */
+        const float a = TAU_F / 4 + i * TAU_F / 360;
+        world_step(&w, .016f);
+        world_touch_move(&w, SCREEN_C + cosf(a) * 204, SCREEN_C + sinf(a) * 204, w.now);
+    }
+    CHECK(w.view == VIEW_FOCUS && fabsf(w.app.focus.left - 2700) <= 60, "round the rim: %.0f", w.app.focus.left);
+
+    /* home is as it was: the same finger there opens the menu on lifting, and throws a Brick it is on */
+    world_init(&w, 0, 7);
+    world_touch_down(&w, SCREEN_C, 440, w.now);
+    world_touch_move(&w, SCREEN_C, 300, w.now + .1);
+    CHECK(w.view == VIEW_HOME && w.p.edge == EDGE_NONE, "home");
+    world_touch_up(&w, w.now + .11);
+    CHECK(w.view == VIEW_APPS, "home's own swipe up");
 }
 
 static void test_face_and_light(void)

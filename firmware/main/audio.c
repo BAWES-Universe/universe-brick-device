@@ -6,6 +6,7 @@
 
 #include "bsp/esp-bsp.h"
 #include "driver/gpio.h"
+#include "driver/i2s_common.h"
 #include "driver/i2c_master.h"
 #include "es8311_codec.h"
 #include "esp_codec_dev.h"
@@ -15,6 +16,7 @@
 #include "freertos/task.h"
 
 #include "sound.h"
+#include "memwatch.h"
 
 static const char *TAG = "audio";
 
@@ -25,6 +27,7 @@ static const char *TAG = "audio";
 #define LEAD_BLOCKS 3       /* 32 ms of nothing while the amplifier wakes */
 #define AMP_OFF_AFTER (3 * RATE)
 #define IDLE_POLL_MS 10
+#define REST_POLL_MS 100            /* closed: sound only comes with the screen, or waits this long */
 /* The codec's own level, 0 to 100 (85 is about -7 dB). Not heard on a real board yet: change it here. */
 #define CODEC_VOLUME 85
 #define TASK_STACK 6144      /* 6 KB until the board has shown how much the codec set-up uses */
@@ -34,6 +37,25 @@ static const char *TAG = "audio";
 static int16_t s_block[BLOCK];          /* internal memory, taken once */
 static atomic_bool s_ready;
 static atomic_uint s_stack_spare;
+static atomic_bool s_park, s_parked;
+static atomic_bool s_rest;
+
+/*
+ * The board package opens both directions of the sound link at start and keeps the handles to
+ * itself. A link that is on keeps the chip from sleeping, so the listening one is noted here as it
+ * is made (main/CMakeLists.txt passes the call through) and switched off for the first rest. The
+ * microphones themselves are not touched.
+ */
+esp_err_t __real_i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx);
+esp_err_t __wrap_i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx);
+static i2s_chan_handle_t s_hear;
+
+esp_err_t __wrap_i2s_new_channel(const i2s_chan_config_t *cfg, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx)
+{
+    const esp_err_t err = __real_i2s_new_channel(cfg, tx, rx);
+    if (err == ESP_OK && rx) s_hear = *rx;
+    return err;
+}
 
 static void amp(bool on)
 {
@@ -64,6 +86,19 @@ static esp_codec_dev_handle_t speaker_start(void)
     return dev;
 }
 
+/* Opening the codec switches the amplifier on while it is still settling: the pin is held low. */
+static bool speaker_open(esp_codec_dev_handle_t dev)
+{
+    esp_codec_dev_sample_info_t fs = { .bits_per_sample = 16, .channel = 1, .sample_rate = RATE };
+    gpio_hold_en(BSP_POWER_AMP_IO);
+    const bool back = esp_codec_dev_open(dev, &fs) == ESP_CODEC_DEV_OK
+                      && esp_codec_dev_set_out_vol(dev, CODEC_VOLUME) == ESP_CODEC_DEV_OK;
+    amp(false);
+    gpio_hold_dis(BSP_POWER_AMP_IO);
+    if (!back) ESP_LOGE(TAG, "Speaker did not come back");
+    return back;
+}
+
 static void audio_task(void *arg)
 {
     (void)arg;
@@ -73,14 +108,37 @@ static void audio_task(void *arg)
         return;
     }
     s_ready = true;
-    ESP_LOGI(TAG, "Speaker started, internal free %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    ESP_LOGI(TAG, "Speaker started, internal free %u, lowest %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)memwatch_lowest());
 
-    bool amp_on = false;
+    bool amp_on = false, resting = false;
     int silent = 0, failures = 0;
     for (;;) {
         s_stack_spare = (unsigned)uxTaskGetStackHighWaterMark(NULL);
-        if (!amp_on && !sound_busy()) {
-            vTaskDelay(pdMS_TO_TICKS(IDLE_POLL_MS));
+        if (atomic_load(&s_park)) {
+            amp(false);
+            amp_on = false;
+            esp_codec_dev_close(dev);
+            s_parked = true;
+            while (atomic_load(&s_park)) vTaskDelay(pdMS_TO_TICKS(IDLE_POLL_MS));
+            speaker_open(dev);
+            resting = false;
+            s_parked = false;
+            continue;
+        }
+        const bool busy = sound_busy();
+        if (resting && (busy || !atomic_load(&s_rest))) {
+            speaker_open(dev);
+            resting = false;
+        }
+        if (!amp_on && !busy) {
+            if (!resting && atomic_load(&s_rest)) {
+                esp_codec_dev_close(dev);
+                /* refused, with a line in the log, when the microphones have closed it already */
+                if (s_hear) i2s_channel_disable(s_hear);
+                resting = true;
+            }
+            vTaskDelay(pdMS_TO_TICKS(resting ? REST_POLL_MS : IDLE_POLL_MS));
             continue;
         }
         sound_render(s_block, BLOCK, RATE);
@@ -131,5 +189,23 @@ void audio_start(void)
 }
 
 bool audio_ready(void) { return s_ready; }
+
+bool audio_park(void)
+{
+    if (!s_ready) return false;
+    atomic_store(&s_park, true);
+    for (int i = 0; i < 100 && !atomic_load(&s_parked); i++) vTaskDelay(pdMS_TO_TICKS(IDLE_POLL_MS));
+    if (atomic_load(&s_parked)) return true;
+    atomic_store(&s_park, false);
+    return false;
+}
+
+void audio_unpark(void)
+{
+    atomic_store(&s_park, false);
+    for (int i = 0; i < 100 && atomic_load(&s_parked); i++) vTaskDelay(pdMS_TO_TICKS(IDLE_POLL_MS));
+}
+
+void audio_rest(bool rest) { atomic_store(&s_rest, rest); }
 
 unsigned audio_stack_spare(void) { return s_stack_spare; }

@@ -4,3 +4,4 @@ dependencies:
   waveshare/qmi8658: "*"
   lvgl/lvgl: "~9.5"
   espressif/esp_websocket_client: "~1.4"
+  78/esp-opus: "==1.0.5"              # libopus 1.5 built from source (BSD licence)

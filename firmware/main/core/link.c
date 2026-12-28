@@ -206,6 +206,7 @@ static void forget(link_t *l)
     l->v.code[0] = l->v.url[0] = l->v.owner[0] = 0;
     l->v.stage = LINKV_NONE;
     show_bricks(l);
+    if (l->talk) talk_forget(l->talk);
 }
 
 /* An unlink asked for on the screen is said to be done only once a restart could not undo it. */
@@ -446,6 +447,7 @@ static void on_linked(link_t *l, const cJSON *o)
     }
     if (!read_seats(l, o) && newly) show_bricks(l);
     l->phase = ON;
+    l->conn++;
     l->deadline = 0;
     l->tries = 0;
     l->starting = l->checking = false;
@@ -621,6 +623,9 @@ void link_message(link_t *l, const char *text, size_t len)
             l->deadline = 0;
             note(l, "the gateway is busy");
         }
+    } else if (!strcmp(kind, "turn_go") || !strcmp(kind, "turn_no") || !strcmp(kind, "turn_state")
+               || !strcmp(kind, "answer") || !strcmp(kind, "sound") || !strcmp(kind, "sound_end")) {
+        if (l->phase == ON && l->talk) talk_message(l->talk, kind, o);
     } else if (!strcmp(kind, "update")) {
         if (l->phase == SIGNING || l->phase == STARTING) {
             l->v.update = true;
@@ -657,6 +662,7 @@ static bool wanted(const link_t *l)
 void link_tick(link_t *l, int64_t now_ms, bool can_connect, bool has_address)
 {
     l->now = now_ms;
+    if (l->talk) talk_tick(l->talk, now_ms, l->phase == ON, l->conn);
     if (l->front_at && now_ms >= l->front_at) keep_front(l);
     if ((l->wipe_due || l->bricks_due) && now_ms >= l->store_at) {
         l->store_at = now_ms + LINK_KEEP_AGAIN_MS;
@@ -700,6 +706,59 @@ void link_tick(link_t *l, int64_t now_ms, bool can_connect, bool has_address)
         note(l, "no answer");
         later(l);
     }
+}
+
+/* ---------------------------------------------------------------- spoken turns */
+
+static bool talk_text(void *ctx, const char *text, size_t len)
+{
+    link_t *l = ctx;
+    if (l->phase != ON) return false;
+    if (l->io.send(l->io.ctx, text, len)) return true;
+    later(l);
+    return false;
+}
+
+static bool talk_sound(void *ctx, const uint8_t *data, size_t len)
+{
+    link_t *l = ctx;
+    if (l->phase != ON || !l->io.send_binary) return false;
+    if (l->io.send_binary(l->io.ctx, data, len)) return true;
+    later(l);
+    return false;
+}
+
+static void talk_note(void *ctx, const char *words) { note(ctx, words); }
+
+static void talk_release(void *ctx, uint8_t *rec)
+{
+    link_t *l = ctx;
+    if (l->io.release) l->io.release(l->io.ctx, rec);
+}
+
+void link_set_talk(link_t *l, talk_t *t, uint8_t *sound, size_t cap)
+{
+    const talk_io_t io = { .ctx = l, .send_text = talk_text, .send_binary = talk_sound, .note = talk_note,
+                           .release = talk_release, .rng = l->io.rng, .rng_ctx = l->io.rng_ctx };
+    talk_init(t, &io, sound, cap);
+    l->talk = t;
+}
+
+void link_talk(link_t *l, uint8_t *rec, size_t len, unsigned seconds)
+{
+    if (!l->talk) {
+        memset(rec, 0, len);
+        if (l->io.release) l->io.release(l->io.ctx, rec);
+        return;
+    }
+    const bool linked = l->s.stage == LINK_KEPT_LINKED && l->b.front < l->b.n;
+    talk_begin(l->talk, linked ? l->b.brick[l->b.front].seat : "", rec, len, seconds, l->phase == ON, l->conn,
+               l->now);
+}
+
+void link_binary(link_t *l, const uint8_t *data, size_t len)
+{
+    if (l->phase == ON && l->talk && len && len <= LINK_MSG_MAX) talk_binary(l->talk, data, len);
 }
 
 /* ---------------------------------------------------------------- the screens */

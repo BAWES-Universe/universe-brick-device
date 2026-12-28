@@ -60,7 +60,7 @@ static void test_charge_brick(void)
     static uint16_t fb[SCREEN_PX * SCREEN_PX], bg[SCREEN_PX * SCREEN_PX];
     static render_t r;
     const int bolt_at = 408 * SCREEN_PX + SCREEN_C;
-    render_init(&r, fb, bg, pc_load_scene);
+    render_init(&r, fb, bg);
     w.wipe_at = -9;
     world_set_charge(&w, 100, FULLY);
     world_step(&w, .016f);
@@ -97,7 +97,7 @@ static void test_charge_in_apps(void)
         for (int k = 0; k < 2; k++) {
             world_t *w = both[k];
             static uint8_t pad[2][INK_PX * INK_PX];
-            world_init(w, SCENE_SUNSET, 0, 7);
+            world_init(w, 0, 7);
             memset(pad[k], 0, sizeof pad[k]);
             world_set_ink(w, pad[k]);
             world_set_charge(w, 57, CHARGE_BATTERY);
@@ -128,13 +128,13 @@ static void test_charge_signs(void)
         static world_t w[2];
         double sent[2] = { 0 };
         for (int k = 0; k < 2; k++) {
-            world_init(&w[k], SCENE_BLACK, 0, 7);
+            world_init(&w[k], 0, 7);
             world_set_charge(&w[k], 57, CHARGE_BATTERY);
             if (v != VIEW_HOME) world_go(&w[k], v, SCREEN_C, SCREEN_C);
             run(&w[k], 1, .016f);
             if (k) world_set_charge(&w[k], 57, PLUGGED);
             run(&w[k], 3, .016f);       /* past the sweep, the sparks and the bolt that shows with it */
-            render_init(&r[k], fb[k], bg[k], pc_load_scene);
+            render_init(&r[k], fb[k], bg[k]);
             render_frame(&r[k], &w[k]);
             for (int f = 0; f < 180; f++) {
                 world_step(&w[k], 1.0f / 60);
