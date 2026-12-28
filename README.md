@@ -36,7 +36,7 @@ This is the start of a [Universe](https://universe.bawes.net) Brick you can carr
 > [!IMPORTANT]
 > **Early days.** The Brick **cannot talk yet**, and **linking it to your Universe account is not available yet**. The code for both is here, but there is no server for it in this build, so holding **BOOT** only says it is not linked (or has no Wi-Fi).
 >
-> This is version 0.9.20. A build of it went onto a real board on 28 December 2026: it started without errors, joined Wi-Fi, and the home screen drew at 61 to 62 frames a second. That build also had the address of a weather sheet, which this one does not. Not tried on a board yet: waking from sleep by tap, lift or button. Not measured yet for this version: how long the battery lasts (see [Get the board](#get-the-board) for an earlier one).
+> This is version 0.9.20. A build of it went onto a real board on 28 December 2026: it started without errors, joined Wi-Fi, and the home screen drew at 61 to 62 frames a second. That build also had the address of a weather sheet, which this one does not. Fixes from code review added here since then have not run on a board. Not tried on a board yet: waking from sleep by tap, lift or button. Not measured yet for this version: how long the battery lasts (see [Get the board](#get-the-board) for an earlier one).
 
 ![The Brick at home at sunset and in the rain, the app ring, the controls, Music, Bubble wrap, Draw and Flappy Brick](docs/images/screens.png)
 
