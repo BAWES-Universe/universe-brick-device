@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "answer.h"
 #include "sound.h"
 
 #define RATE 22050
@@ -273,6 +274,182 @@ static void test_volume_and_quiet(void)
     CHECK(peak(out + RATE / 4 + RATE / 50, RATE / 8) == 0, "effect went on under quiet");
 }
 
+/* a tone as the answer's voice, written as the decoder writes it: in pieces, while it plays */
+static int say_tone(int16_t *out, int frames, int total, int *written)
+{
+    static int16_t piece[BLOCK];
+    for (int i = 0; i < frames; i += BLOCK) {
+        const int n = total - *written < BLOCK ? total - *written : BLOCK;
+        if (n > 0 && sound_say_room() >= n) {
+            for (int k = 0; k < n; k++) piece[k] = (int16_t)lrintf(12000 * sinf((float)(*written + k) * .12f));
+            sound_say_write(piece, n);
+            *written += n;
+            if (*written == total) sound_say_end();
+        }
+        sound_render(out + i, frames - i < BLOCK ? frames - i : BLOCK, RATE);
+    }
+    return *written;
+}
+
+static void test_say(void)
+{
+    static int16_t out[3 * RATE], song[3 * RATE];
+    static int16_t ring[8192];
+    int written = 0;
+
+    sound_reset();
+    CHECK(!sound_say_begin() && !sound_say_active() && !sound_say_room(), "said with nowhere to put it");
+    sound_say_set(ring, 8192);
+    sound_set_volume(1);
+    CHECK(sound_say_begin() && !sound_say_begin() && sound_busy(), "begin");
+    say_tone(out, RATE, RATE / 2, &written);
+    CHECK(peak(out, RATE / 2) > 11000 && peak(out, RATE / 2) <= 12000, "peak %d", peak(out, RATE / 2));
+    CHECK(biggest_step(out, RATE) < 1600, "click: %d", biggest_step(out, RATE));
+    CHECK(peak(out + RATE / 2 + RATE / 10, RATE / 4) == 0 && !sound_say_active() && !sound_busy(), "not over");
+
+    /* volume 0 is silent, and it still comes to its end */
+    sound_set_volume(0);
+    render(out, RATE / 10);
+    CHECK(sound_say_begin(), "again");
+    written = 0;
+    say_tone(out, RATE, RATE / 4, &written);
+    CHECK(peak(out, RATE) == 0 && !sound_say_active(), "volume 0: %d", peak(out, RATE));
+
+    /* quiet mode is for effects: the answer is heard */
+    sound_reset();
+    sound_say_set(ring, 8192);
+    sound_set_quiet(true);
+    sound_say_begin();
+    written = 0;
+    say_tone(out, RATE / 2, RATE / 4, &written);
+    CHECK(peak(out, RATE / 2) > 5000, "quiet silenced the voice");
+
+    /* cut short: gone in a few milliseconds, without a click, and ready for the next */
+    sound_reset();
+    sound_say_set(ring, 8192);
+    sound_set_volume(1);
+    sound_say_begin();
+    written = 0;
+    say_tone(out, RATE / 2, 2 * RATE, &written);
+    CHECK(sound_say_level() > .5f && sound_say_left() > 0, "level %.2f", sound_say_level());
+    sound_say_stop();
+    CHECK(sound_say_room() == 0, "written after the cut");
+    render(out + RATE / 2, RATE / 2);
+    CHECK(!sound_say_active() && !sound_say_left() && sound_say_level() == 0, "still going after the cut");
+    CHECK(biggest_step(out, RATE * 3 / 4) < 1600, "cut clicked: %d", biggest_step(out, RATE * 3 / 4));
+    CHECK(peak(out + RATE / 2 + RATE / 50, RATE / 4) == 0, "sound after the cut");
+    CHECK(sound_say_begin(), "after a cut");
+    sound_say_stop();
+    render(out, BLOCK);
+    CHECK(!sound_say_active(), "cut before a sample");
+
+    /* a speaker that has stopped takes nothing: what was to be said is dropped where it lies */
+    CHECK(sound_say_begin(), "for a speaker that stops");
+    written = 0;
+    say_tone(out, RATE / 10, RATE, &written);
+    sound_say_stop();
+    CHECK(sound_say_active() && !sound_say_begin(), "cut by nobody");
+    sound_say_drop();
+    CHECK(!sound_say_active() && !sound_say_left() && sound_say_level() == 0 && sound_say_begin(), "not dropped");
+    sound_say_stop();
+    render(out, BLOCK);
+
+    /* the music drops under it and comes back */
+    sound_reset();
+    music_play(1);
+    render(song, 3 * RATE);
+    sound_reset();
+    sound_say_set(ring, 8192);
+    music_play(1);
+    render(out, RATE);
+    sound_say_begin();
+    static int16_t nothing[BLOCK];
+    for (int i = RATE; i < 2 * RATE; i += BLOCK) {
+        sound_say_write(nothing, BLOCK);        /* a silent voice: only the music is heard */
+        sound_render(out + i, BLOCK < 2 * RATE - i ? BLOCK : 2 * RATE - i, RATE);
+    }
+    sound_say_end();
+    render(out + 2 * RATE, RATE);
+    CHECK(peak(out + RATE + RATE / 4, RATE / 2) * 6 < peak(song + RATE + RATE / 4, RATE / 2), "music not under: %d of %d",
+          peak(out + RATE + RATE / 4, RATE / 2), peak(song + RATE + RATE / 4, RATE / 2));
+    CHECK(peak(out + 2 * RATE + RATE * 3 / 4, RATE / 4) * 10 > peak(song + 2 * RATE + RATE * 3 / 4, RATE / 4) * 9,
+          "music did not come back");
+    CHECK(biggest_step(out, 3 * RATE) < 1600, "ducking clicked: %d", biggest_step(out, 3 * RATE));
+
+    /* hushed for the microphones: everything fades to nothing, and fades back */
+    sound_reset();
+    music_play(1);
+    render(out, RATE);
+    sound_hush(true);
+    render(out + RATE, RATE);
+    CHECK(peak(out + RATE + RATE / 5, RATE / 2) == 0, "not hushed: %d", peak(out + RATE + RATE / 5, RATE / 2));
+    sound_hush(false);
+    render(out + 2 * RATE, RATE);
+    CHECK(peak(out + 2 * RATE + RATE / 2, RATE / 2) > 1000, "did not come back");
+    CHECK(biggest_step(out, 3 * RATE) < 1200, "hush clicked: %d", biggest_step(out, 3 * RATE));
+}
+
+/* The answer as the gateway sends it: MP3, one channel, 24 kHz, 48 kbit/s (made here by ffmpeg). */
+static void test_answer(const char *dir)
+{
+    static uint8_t mp3[64 * 1024];
+    static int16_t out[3 * RATE], ring[16384];
+    FILE *p = popen("ffmpeg -v error -f lavfi -i sine=frequency=600:sample_rate=24000:duration=1.5 -ac 1 "
+                    "-c:a libmp3lame -b:a 48k -f mp3 -", "r");
+    const size_t len = p ? fread(mp3, 1, sizeof mp3, p) : 0;
+    if (p) pclose(p);
+    CHECK(len > 8000, "ffmpeg made %zu bytes", len);
+    if (len <= 8000) return;        /* nothing to decode */
+    void *mem = malloc(answer_size());
+
+    sound_reset();
+    sound_say_set(ring, 16384);
+    sound_set_volume(1);
+    answer_t *a = answer_begin(mem, mp3, len, RATE);
+    CHECK(a && !answer_begin(mem, mp3, len, RATE), "begin, and only one at a time");
+    unsigned last = 0, halfway = 0;
+    bool more = true;
+    for (int i = 0; i < 3 * RATE; i += BLOCK) {
+        if (more) more = answer_step(a);
+        sound_render(out + i, 3 * RATE - i < BLOCK ? 3 * RATE - i : BLOCK, RATE);
+        const unsigned at = answer_progress(a);
+        CHECK(at >= last && at <= 1000, "progress went from %u to %u", last, at);
+        last = at;
+        if (i <= 3 * RATE / 4 && i + BLOCK > 3 * RATE / 4) halfway = at;
+    }
+    CHECK(!more && !sound_say_active() && last > 950, "not finished: %u", last);
+    CHECK(halfway > 400 && halfway < 600, "half way says %u", halfway);
+    /* the tone comes out at its own pitch, for its own length */
+    int first = -1, end = 0, crossings = 0;
+    for (int i = 1; i < 3 * RATE; i++) {
+        if (abs(out[i]) > 500) {
+            if (first < 0) first = i;
+            end = i;
+        }
+        if (i > RATE / 2 && i <= 3 * RATE / 2 && out[i] >= 0 && out[i - 1] < 0) crossings++;
+    }
+    CHECK(abs(end - first - 3 * RATE / 2) < RATE / 5, "%d samples long", end - first);
+    CHECK(abs(crossings - 600) <= 3, "%d Hz", crossings);
+    CHECK(biggest_step(out, 3 * RATE) < 1000, "click: %d", biggest_step(out, 3 * RATE));
+    write_wav(dir, "answer", out, 2 * RATE);
+
+    /* cut short while decoding; junk and nothing are not an answer */
+    a = answer_begin(mem, mp3, len, RATE);
+    CHECK(a && answer_step(a), "again");
+    sound_say_stop();
+    CHECK(answer_step(a), "nothing more goes in, and nothing fails");
+    render(out, BLOCK * 4);
+    CHECK(!sound_say_active(), "cut");
+    CHECK(!answer_begin(mem, mp3, 0, RATE), "an empty answer");
+    static uint8_t junk[4096];
+    for (int i = 0; i < 4096; i++) junk[i] = (uint8_t)(i * 7);
+    a = answer_begin(mem, junk, sizeof junk, RATE);
+    for (int i = 0; a && i < 10 && answer_step(a); i++) render(out, BLOCK);
+    render(out, RATE);
+    CHECK(a && !sound_say_active(), "junk plays for ever");
+    free(mem);
+}
+
 static void test_pause_and_choose(void)
 {
     static int16_t a[3 * RATE], b[3 * RATE];
@@ -433,6 +610,8 @@ int main(int argc, char **argv)
     test_effects(dir);
     test_songs(dir);
     test_volume_and_quiet();
+    test_say();
+    test_answer(dir);
     test_pause_and_choose();
     test_abuse();
     test_two_tasks();

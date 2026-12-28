@@ -22,6 +22,13 @@
 #define SETUP_CHECK_MS   (12 * 1000)        /* for the time server to answer */
 #define SETUP_DONE_MS    (5 * 1000)
 #define SETUP_UNTIMED_MS (10 * 1000)       /* longer: there is something to read */
+/*
+ * The remembered network stays the Brick's until a new one works. While no phone has joined it is
+ * tried again, far enough apart that a phone can get in between; after a failed try, at once.
+ */
+#define SETUP_REJOIN_FIRST_MS (10 * 1000)  /* after the list of networks has been looked for */
+#define SETUP_REJOIN_MS       (30 * 1000)
+#define SETUP_BACK_MS         (2 * 1000)   /* first the phone hears what failed */
 
 typedef enum {
     SETUP_OFF, SETUP_STARTING, SETUP_SHOW, SETUP_PAGE, SETUP_TRYING, SETUP_CHECKING, SETUP_DONE, SETUP_FAILED,
@@ -37,6 +44,7 @@ enum {
     ACT_SAVE = 8,           /* it works: remember s->trial */
     ACT_DROP = 16,          /* that did not work: stop trying it */
     ACT_STOP = 32,          /* close the Brick's own network and go back to the remembered one */
+    ACT_REJOIN = 64,        /* try the remembered network, if there is one and it is not joined */
 };
 
 typedef struct {
@@ -44,6 +52,8 @@ typedef struct {
     char pass[WIFI_PASS_MAX + 1];
     char zone[41];                  /* the phone's time zone name, may be empty */
     int16_t offset_min;             /* and its offset now, minutes east of UTC */
+    uint16_t city;                  /* chosen on the page (city.h), 0: the one that goes with the zone */
+    uint32_t who;                   /* the page's own number, told back with the status; 0: not said */
 } wifi_creds_t;
 
 typedef struct {
@@ -56,7 +66,11 @@ typedef struct {
     uint32_t quiet_ms;              /* with no request */
     uint32_t pageless_ms;           /* a phone, but no page yet */
     uint32_t open_ms;               /* since the network came up, with no phone ever */
+    uint32_t idle_ms;               /* with no phone, since the remembered network was last tried */
+    uint32_t back_ms;               /* not 0: this long until it is tried after a failed one */
+    bool retried;                   /* it has been tried once since setup opened */
     uint8_t tries, reason;          /* of the trial; reason is the radio's last */
+    uint32_t who;                   /* whose try it is: the trial's wifi_creds_t.who, kept when that is wiped */
     char name[SETUP_NAME_ROOM], pass[SETUP_PASS_ROOM];
     wifi_creds_t trial;
 } setup_t;

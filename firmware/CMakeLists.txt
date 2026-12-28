@@ -1,10 +1,15 @@
 cmake_minimum_required(VERSION 3.16)
-set(PROJECT_VER "0.6.3")
+set(PROJECT_VER "0.9.15")
 if(BRICK_MEASURE)
-    set(PROJECT_VER "0.6.3-time-a")
+    set(PROJECT_VER "0.9.15-time-a")
     if(BRICK_HOT)
-        set(PROJECT_VER "0.6.3-time-b")
+        set(PROJECT_VER "0.9.15-time-b")
     endif()
 endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(brick_device)
+
+# LVGL's memory pool from slow memory, not 32 KB of internal memory held from the start: main/lvgl_pool.h.
+idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
+target_include_directories(${lvgl_lib} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/main")
+target_compile_definitions(${lvgl_lib} PRIVATE "LV_MEM_POOL_INCLUDE=\"lvgl_pool.h\"" "LV_MEM_POOL_ALLOC=brick_lvgl_pool")

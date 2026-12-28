@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include "link_crypto.h"
+#include "talk.h"
 
 #define LINK_MAX_SEATS 32           /* Bricks on one device; more than fit in one message */
 #define LINK_NAME_ROOM 41           /* a name is cut to 40 characters by the gateway */
@@ -107,6 +108,10 @@ typedef struct {
     bool (*open)(void *ctx);        /* start connecting; link_opened() or link_closed() follows */
     void (*close)(void *ctx);       /* no link_closed() for this one */
     bool (*send)(void *ctx, const char *text, size_t len);
+    /* for spoken turns: a binary frame, and a recording done with (wiped). May be NULL with no talking. */
+    bool (*send_binary)(void *ctx, const uint8_t *data, size_t len);
+    void (*release)(void *ctx, uint8_t *rec);
+    void (*unready)(void *ctx);     /* see talk_io_t; may be NULL */
     /* each must be safe against a power cut before it returns true */
     bool (*keep_secrets)(void *ctx, const link_secrets_t *s);
     bool (*keep_bricks)(void *ctx, const link_bricks_t *b);
@@ -141,6 +146,8 @@ typedef struct {
     bool old_kept;                  /* neither wiped nor written over: the old link may still be read */
     bool unlinking;                 /* unlinked on the screen, and not yet saved as gone */
     int64_t store_at;               /* when to try it again */
+    talk_t *talk;                   /* NULL: nothing is said */
+    uint32_t conn;                  /* goes up with each sign-in */
 } link_t;
 
 /* `kept`, `bricks` and `front` (a seat) as last kept, or NULL. */
@@ -158,3 +165,10 @@ void link_message(link_t *l, const char *text, size_t len);
 void link_request(link_t *l, unsigned requests, unsigned front);
 
 const linkview_t *link_view(const link_t *l);
+
+/* Spoken turns (talk.h) over this link, for the Brick in front. sound: room for an answer's sound. */
+void link_set_talk(link_t *l, talk_t *t, uint8_t *sound, size_t cap);
+/* A recording to send; it is released through link_io_t.release, at once if it cannot go. */
+void link_talk(link_t *l, uint8_t *rec, size_t len, unsigned seconds);
+/* A binary frame from the gateway. */
+void link_binary(link_t *l, const uint8_t *data, size_t len);

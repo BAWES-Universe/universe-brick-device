@@ -14,6 +14,7 @@ enum { F_SMALL = 0, F_MID = 1, F_TITLE = 3, F_TIME = 6 };
 #define QR_ROOM 262         /* the most the code and its white may take across */
 #define QR_TOP 62
 #define BUTTON_Y 374
+#define NAME_WIDE 350       /* how much of the round glass a line at 104 has */
 
 static void title(render_t *r, const char *s, float y) { apps_words_within(r, F_TITLE, s, 340, SCREEN_C, y, 0xFFFFFF); }
 static void note(render_t *r, const char *s, float y) { apps_words_within(r, F_SMALL, s, 380, SCREEN_C, y, 0xC9C8C4); }
@@ -68,8 +69,13 @@ static void question(render_t *r, const world_t *w)
 {
     const linkview_t *v = &w->link.v;
     char line[96];
-    snprintf(line, sizeof line, "Link to %s?", v->owner[0] ? v->owner : "your account");
-    title(r, line, 92);
+    /* The name is compared with the one on the phone, so it has a line to itself, in the largest letters that hold it whole */
+    static const uint8_t size[] = { F_TITLE, F_MID, F_SMALL };
+    snprintf(line, sizeof line, "%s?", v->owner[0] ? v->owner : "your account");
+    size_t pick = 0;
+    while (pick < sizeof size - 1 && apps_words_width(size[pick], line) > NAME_WIDE) pick++;
+    note(r, "Link to", 64);
+    apps_words_within(r, size[pick], line, NAME_WIDE, SCREEN_C, 104, 0xFFFFFF);
     const int all = v->n + v->more, shown = v->n > 4 ? 4 : v->n;
     const float px = shown > 3 ? 2.5f : 3.1f, wide = 32 * px;
     for (int i = 0; i < shown; i++)

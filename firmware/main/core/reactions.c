@@ -10,6 +10,8 @@
 
 #define TAU_F 6.2831853f
 #define TOP_Y 140           /* from where the Brick stands to the top of its head */
+#define TURN_S .35f         /* how long each of two alternating faces stays */
+#define DIZZY_HITS 2        /* this many hits with stars from one throw, which only a hard one gives */
 
 static void add(world_t *w, int kind, int ink, float x, float y, float z, sticker_fx_t f)
 {
@@ -37,10 +39,12 @@ static float clamp01f(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 void fun_clear(world_t *w)
 {
     fun_t *n = &w->fun;
+    w->p.reach_ms = 0;
     n->nfx = n->nripple = 0;
     n->fit = n->roll = n->love = 0;
     n->big = n->wow = n->flipping = false;
-    n->pokes = n->hits = n->ntrail = 0;
+    n->pokes = 0;
+    n->hits = 0;
     n->phew_at = n->flip_at = n->wink_at = n->poke_at = -100;
     n->next_ha = n->next_drop = n->next_love = n->next_spark = n->next_z = 0;
 }
@@ -54,15 +58,15 @@ static void tickle(world_t *w, float dt, look_t *o)
     n->love = 0;
     const bool wild = n->fit > .85f;
     n->big = n->big || wild;
-    o->face = wild || (int)floorf(now * 7) % 2 ? FACE_LAUGH : FACE_JOY;
+    o->face = wild || (int)floorf(now / TURN_S) % 2 ? FACE_LAUGH : FACE_JOY;
     o->blink = false;
     o->blush = 1;
     n->roll += ((wild ? 1 : .25f) - n->roll) * fminf(1, dt * 6);
     if (w->now > n->next_ha) {
-        n->next_ha = w->now + (wild ? .26 : .26);
+        n->next_ha = w->now + .42;
         n->turn = (uint8_t)((n->turn + 1) % 6);
         static const float out[3] = { 66, 128, 96 }, up[3] = { 158, 112, 136 };
-        const float s = n->turn % 2 ? -1 : 1, z = (wild ? 4.6f : 3.4f) + world_rnd(w) * 1.2f;
+        const float s = n->turn % 2 ? -1 : 1, z = (wild ? 2.3f : 1.9f) + world_rnd(w) * .5f;
         const int where = n->turn >> 1;
         const float rot = s * (.1f + world_rnd(w) * .3f);
         add(w, world_rnd(w) < .25f ? STICK_HEE : STICK_HA, world_rnd(w) < .45f ? INK_GOLD : INK_WHITE, b->x + s * out[where],
@@ -71,9 +75,9 @@ static void tickle(world_t *w, float dt, look_t *o)
         sound_note(620 + world_rnd(w) * 380, .07f, WAVE_TRIANGLE, .28f, 0, 1000);
     }
     if (wild && w->now > n->next_drop) {
-        n->next_drop = w->now + .34;
+        n->next_drop = w->now + .5;
         const float s = world_rnd(w) < .5f ? -1 : 1;
-        add(w, STICK_DROP, INK_BLUE, b->x + s * 64, b->y - 74, 3.4f + world_rnd(w) * 1.4f,
+        add(w, STICK_DROP, INK_BLUE, b->x + s * 90, b->y - 74, 2.0f + world_rnd(w) * .6f,
             (sticker_fx_t){ .vx = s * (200 + world_rnd(w) * 150), .vy = -270 - world_rnd(w) * 120, .g = 950, .aim = 1, .life = .8f });
     }
 }
@@ -86,8 +90,8 @@ static void tickle_over(world_t *w, look_t *o)
     if (n->fit > 0 && b->tk < .15f) {
         if (n->big) {
             n->phew_at = w->now;
-            add(w, STICK_PHEW, INK_WHITE, b->x, b->y - 178, 3.6f, (sticker_fx_t){ .vy = -24, .life = 1.3f, .t = -.25f });
-            add(w, STICK_DROP, INK_BLUE, b->x + 78, b->y - 112, 4.4f, (sticker_fx_t){ .vy = 42, .life = 1.2f, .t = -.15f });
+            add(w, STICK_PHEW, INK_WHITE, b->x, b->y - 170, 2.2f, (sticker_fx_t){ .vy = -24, .life = 1.3f, .t = -.25f });
+            add(w, STICK_DROP, INK_BLUE, b->x + 78, b->y - 112, 2.4f, (sticker_fx_t){ .vy = 42, .life = 1.2f, .t = -.15f });
             sound_note(420, .5f, WAVE_SINE, .2f, .2f, 190);
         }
         n->fit = 0;
@@ -115,26 +119,24 @@ static void stroke(world_t *w, float dt, look_t *o)
     o->squash = .07f + .03f * sinf(now * 5);
     o->lean = .09f * sinf(now * 4.2f);
     if (w->now > n->next_love) {
-        n->next_love = w->now + (deep ? .3 : .42);
+        n->next_love = w->now + .55;
         const int ink = world_rnd(w) < .25f ? INK_LILAC : INK_PINK;
-        const float x = b->x + world_rnd(w) * 150 - 75, z = (deep ? 4.4f : 3.2f) + world_rnd(w) * 1.8f;
+        const float x = b->x + world_rnd(w) * 150 - 75, z = (deep ? 2.1f : 1.8f) + world_rnd(w) * .5f;
         add(w, STICK_HEART, ink, x, b->y - 124, z,
             (sticker_fx_t){ .vy = -70 - world_rnd(w) * 36, .sway = 14, .rot = world_rnd(w) * .5f - .25f, .life = 1.35f });
         sound_note(300 + world_rnd(w) * 60, .16f, WAVE_SINE, .18f, 0, 360);
     }
     if (w->p.on && w->now > n->next_spark) {
-        n->next_spark = w->now + .11;
+        n->next_spark = w->now + .2;
         add(w, STICK_SPARK, world_rnd(w) < .5f ? INK_GOLD : INK_WHITE, w->p.x + world_rnd(w) * 30 - 15,
-            w->p.y + world_rnd(w) * 30 - 15, 2.4f + world_rnd(w) * 1.4f, (sticker_fx_t){ .vy = 30, .life = .45f });
+            w->p.y + world_rnd(w) * 30 - 15, 1.4f + world_rnd(w) * .6f, (sticker_fx_t){ .vy = 30, .life = .45f });
     }
     if (deep && !n->wow) {
         n->wow = true;
         /* grows, holds still, shrinks: its size and place do not change in between */
-        add(w, STICK_BIGHEART, INK_PINK, b->x, b->y - 128, 10.2f, (sticker_fx_t){ .life = 1.2f, .back = 1 });
-        /* the rings wait for the heart to stand still, and run one after the other: together
-           they would repaint most of the screen in one frame */
-        ripple(w, b->x, b->y - 70, 0xff4f8b, 140, 18, .45f, .22f);
-        ripple(w, b->x, b->y - 70, 0xffc2d6, 110, 10, .55f, .5f);
+        add(w, STICK_BIGHEART, INK_PINK, b->x, b->y - 170, 4.4f, (sticker_fx_t){ .life = 1.2f, .back = 1 });
+        /* the ring waits for the heart to stand still */
+        ripple(w, b->x, b->y - 70, 0xff4f8b, 70, 8, .45f, .22f);
         static const float chord[3] = { 523, 659, 784 };
         for (int i = 0; i < 3; i++) sound_note(chord[i], .2f, WAVE_TRIANGLE, .25f, i * .08f, 0);
     }
@@ -148,7 +150,7 @@ static void pokes_and_flip(world_t *w, look_t *o, bool tickled)
     if (poked < .32f && !tickled) {
         o->face = FACE_SQUEEZE;
         o->blink = false;
-    } else if (n->pokes >= 3 && poked < 1.3f && w->now - n->flip_at > .8) {
+    } else if (n->pokes >= 3 && poked < .8f && w->now - n->flip_at > .8) {
         o->face = FACE_CROSS;
         o->blink = false;
     }
@@ -157,21 +159,21 @@ static void pokes_and_flip(world_t *w, look_t *o, bool tickled)
         o->face = FACE_SQUEEZE;
         o->blink = false;
     } else if (flip < 1) {
-        o->hop = 150 * 4 * flip * (1 - flip);
+        o->hop = 90 * 4 * flip * (1 - flip);
         o->turn = TAU_F * flip * flip * (3 - 2 * flip);
         o->face = FACE_OPEN;
     } else if (n->flipping) {
         n->flipping = false;
         w->b.qv += 9;
-        ripple(w, b->x, b->y, 0xffe9cf, 110, 12, .35f, 0);
+        ripple(w, b->x, b->y, 0xffe9cf, 60, 8, .35f, 0);
         for (int s = -1; s <= 1; s += 2)
             for (int i = 0; i < 3; i++)
-                add(w, STICK_PUFF, INK_CREAM, b->x + s * (50 + i * 16), b->y - 4, 2.6f + world_rnd(w) * 1.4f,
+                add(w, STICK_PUFF, INK_CREAM, b->x + s * (50 + i * 16), b->y - 4, 1.6f + world_rnd(w) * .8f,
                     (sticker_fx_t){ .vx = s * (90 + i * 55), .vy = -20 - i * 12, .life = .5f });
         n->wink_at = w->now;
         sound_note(150, .12f, WAVE_TRIANGLE, .4f, 0, 90);
     }
-    if (w->now - n->wink_at < 1.1 && flip >= 1) {
+    if (w->now - n->wink_at < .4 && flip >= 1) {
         o->face = FACE_WINKY;
         o->blink = false;
     }
@@ -199,12 +201,55 @@ static void step_stickers(world_t *w, float dt)
     }
 }
 
+/* A finger held in the sky: crouch, jump up to it, land. The body stays on its
+   spring, as for the somersault, and a swipe still belongs to the menu. */
+static void reach(world_t *w, float dt, look_t *o)
+{
+    brick_pointer_t *p = &w->p;
+    const brick_body_t *b = &w->b;
+    const int before = p->reach_ms, now = before + (int)(dt * 1000 + .5f);
+    const int ready = 360, launch = 520, touch = 760, land = 1000;
+    if (now >= 1360 || ((!p->on || p->missed) && before < launch) || b->away || b->gliding || b->held
+        || b->pet > .4f || b->tk > .5f || w->dizzy > 0 || w->fun.flipping || w->dozing
+        || w->now - w->fun.poke_at < .8 || w->now - w->fun.phew_at < 1.6) {
+        p->reach_ms = 0;
+        return;
+    }
+    p->reach_ms = (uint16_t)now;
+    if (now < ready) return;
+    o->blink = false;
+    if (now < launch) {
+        o->face = FACE_FOCUS;
+        o->squash = .14f * sinf((now - ready) * (TAU_F / 2 / (launch - ready)));
+    } else if (now < land) {
+        const float u = (float)(now - launch) / (land - launch);
+        const float arc = 4 * u * (1 - u);
+        const unsigned wear = w->living.wear;
+        /* Highest painted row of the 32-cell sprite, including a hat or umbrella. */
+        const int row = wear & WEAR_UMBRELLA ? -6 : wear & WEAR_BEANIE ? -3 : wear & WEAR_NIGHTCAP ? -1 : 9;
+        o->hop = fmaxf(24, b->y - (31 - row) * BRICK_PX - p->sy) * arc;
+        o->side = (p->sx - SCREEN_C) * .65f * arc;
+        o->squash = -.07f * sinf(u * TAU_F) * (1 - 2 * u);
+        o->face = now < touch ? FACE_OPEN : FACE_JOY;
+        if (before < touch && now >= touch && p->on && !p->missed) {
+            ripple(w, p->sx, p->sy, 0xfff0bf, 32, 5, .24f, 0);
+            for (int s = -1; s <= 1; s += 2)
+                add(w, STICK_SPARK, INK_GOLD, p->sx + s * 38, p->sy - 8, 1.8f,
+                    (sticker_fx_t){ .vx = s * 80, .vy = -66, .g = 190, .life = .39f });
+        }
+    } else {
+        o->face = FACE_WINKY;
+        if (now < land + 160) o->squash = .11f * sinf((now - land) * (TAU_F / 320));
+    }
+}
+
 void fun_react(world_t *w, float dt, look_t *o)
 {
     fun_t *n = &w->fun;
     brick_body_t *b = &w->b;
     const float now = (float)fmod(w->now, 3600.0 * 24);
     step_stickers(w, dt);
+    const look_t plain = *o;
 
     const bool tickled = b->tk > .5f, petted = !tickled && b->pet > .4f;
     if (tickled) tickle(w, dt, o);
@@ -213,9 +258,9 @@ void fun_react(world_t *w, float dt, look_t *o)
         tickle_over(w, o);
     }
     const float roll = n->roll < .004f ? 0 : n->roll;
-    o->turn = roll * .85f * sinf(now * 8.5f);
-    o->side = roll * 46 * sinf(now * 8.5f);
-    o->hop = roll * 20 * fabsf(cosf(now * 8.5f));
+    o->turn = roll * .35f * sinf(now * 8.5f);
+    o->side = roll * 20 * sinf(now * 8.5f);
+    o->hop = roll * 10 * fabsf(cosf(now * 8.5f));
     if (tickled) {
         o->lean = .12f * sinf(now * 38);
         o->squash = .07f * sinf(now * 30);
@@ -225,9 +270,15 @@ void fun_react(world_t *w, float dt, look_t *o)
         n->love = fmaxf(0, n->love - dt * 1.5f);
         if (n->love <= 0) n->wow = false;
     }
-    pokes_and_flip(w, o, tickled);
+    /* the finger has stopped: the face is plain again, whatever is still dying down */
+    if (w->p.still > .35f) {
+        o->face = plain.face;
+        o->blink = plain.blink;
+    }
+    pokes_and_flip(w, o, tickled && w->p.still <= .35f);
+    if (w->p.reach_ms) reach(w, dt, o);
     if (w->dizzy > 0) {
-        o->face = (int)floorf(now * 7) % 2 ? FACE_SPIN0 : FACE_SPIN1;
+        o->face = (int)floorf(now / TURN_S) % 2 ? FACE_SPIN0 : FACE_SPIN1;
         o->blink = false;
         o->lean = .16f * sinf(now * 6);
         o->side = 14 * sinf(now * 6);
@@ -239,11 +290,6 @@ void fun_react(world_t *w, float dt, look_t *o)
                 (sticker_fx_t){ .vx = 20, .vy = -46, .sway = 8, .life = 2.3f, .rot = .12f });
         }
     }
-    /* where it has just been, for the copies behind a throw */
-    if (n->ntrail == TRAIL) memmove(n->trail, n->trail + 1, sizeof n->trail - sizeof n->trail[0]);
-    else n->ntrail++;
-    n->trail[n->ntrail - 1][0] = b->x;
-    n->trail[n->ntrail - 1][1] = b->y;
     o->blush = clamp01f(o->blush);
 }
 
@@ -253,12 +299,11 @@ void fun_bounce(world_t *w, float nx, float ny, float speed)
     if (w->b.held) return;
     if (n->hits < 250) n->hits++;
     const float x = SCREEN_C + nx * 204, y = SCREEN_C + ny * 204;
-    add(w, STICK_BAM, INK_GOLD, x, y, speed > 500 ? 6.0f : 4.8f, (sticker_fx_t){ .life = .36f, .rot = world_rnd(w) * .6f - .3f });
-    ripple(w, x, y, 0xffffff, 60, 10, .28f, 0);
-    for (int i = 0; i < 3; i++) {
-        const float a = atan2f(-ny, -nx) + (i - 1) * .7f;
-        add(w, STICK_STAR, i % 2 ? INK_GOLD : INK_WHITE, x, y, 2.6f,
-            (sticker_fx_t){ .vx = cosf(a) * 300, .vy = sinf(a) * 300, .g = 700, .vr = 6, .life = .6f });
+    add(w, STICK_BAM, INK_GOLD, x, y, 2.4f, (sticker_fx_t){ .life = .36f, .rot = world_rnd(w) * .6f - .3f });
+    for (int i = 0; i < 2; i++) {
+        const float a = atan2f(-ny, -nx) + (i ? .5f : -.5f);
+        add(w, STICK_STAR, i ? INK_GOLD : INK_WHITE, x, y, 1.6f,
+            (sticker_fx_t){ .vx = cosf(a) * 220, .vy = sinf(a) * 220, .g = 700, .vr = 6, .life = .6f });
     }
 }
 
@@ -266,7 +311,7 @@ void fun_let_go(world_t *w) { w->fun.hits = 0; }
 
 void fun_settled(world_t *w)
 {
-    if (w->fun.hits >= 2) w->dizzy = fmaxf(w->dizzy, 2.2f);
+    if (w->fun.hits >= DIZZY_HITS) w->dizzy = fmaxf(w->dizzy, 1.4f);
     w->fun.hits = 0;
 }
 
@@ -278,11 +323,14 @@ void fun_poke(world_t *w, float x, float y)
     n->poke_at = w->now;
     b->vx += (b->x - x) * 3;
     b->qv += 10;
-    add(w, STICK_BAM, INK_GOLD, x, y - 8, 4.3f, (sticker_fx_t){ .life = .34f, .rot = world_rnd(w) * .5f - .25f });
-    ripple(w, x, y, 0xffffff, 64, 10, .26f, 0);
+    /* never over its face: a poke there bursts above its head */
+    const bool face = fabsf(x - b->x) < 70 && y > b->y - 130 && y < b->y - 20;
+    add(w, STICK_BAM, INK_GOLD, x, face ? b->y - TOP_Y - 14 : y - 8, 2.2f,
+        (sticker_fx_t){ .life = .34f, .rot = world_rnd(w) * .5f - .25f });
+    ripple(w, x, y, 0xffffff, 34, 8, .26f, 0);
     sound_note(220, .16f, WAVE_TRIANGLE, .4f, 0, 520);
     if (n->pokes == 1)
-        add(w, STICK_BOING, INK_WHITE, b->x, b->y - TOP_Y - 38, 3.2f, (sticker_fx_t){ .vy = -40, .life = .8f, .rot = -.08f });
+        add(w, STICK_BOING, INK_WHITE, b->x, b->y - TOP_Y - 38, 2.0f, (sticker_fx_t){ .vy = -40, .life = .8f, .rot = -.08f });
     if (n->pokes >= 4) {
         n->pokes = 0;
         n->flip_at = w->now + .12;

@@ -10,10 +10,10 @@
 #include "world.h"
 
 #define MAX_OPS 320
-#define NET_QR_VERSION 10   /* holds the longest address a link gives: 200 characters */
-#define NET_QR_BYTES 408    /* qrcodegen_BUFFER_LEN_FOR_VERSION(10) */
 #define MAX_RECTS 30        /* each is a window to open on the panel, which has a cost of its own */
 #define STRIP_LINES 30      /* the most lines painted and sent in one piece */
+#define PICTURE_ROWS 24     /* lines of a new living picture made in one frame */
+#define PICTURE_SHOWN 58    /* and lines of it shown in one */
 
 typedef struct { int16_t x0, y0, x1, y1; } rect_t;   /* x1 and y1 are inside the rectangle */
 
@@ -30,8 +30,22 @@ typedef struct render {
     uint16_t *fb;                 /* the whole picture, SCREEN_PX * SCREEN_PX, or NULL where nobody keeps one */
     uint16_t *bg;                 /* the current scene with nothing on it, same size */
     /* fills bg with a scene's still art */
-    void (*load_scene)(scene_t scene, uint16_t *dst);
     int bg_key;                   /* what is in bg now, -1 before the first frame */
+    /* a second picture of the same size for home's scene, or NULL: kept while apps use bg, so that
+       coming home or waking loads nothing */
+    uint16_t *home;
+    int home_key;                 /* the scene in it, -1 for none */
+    const uint16_t *src;          /* the one this frame is painted on: bg or home */
+    int ready0, ready1;           /* an app's rows that are in bg so far, none if ready0 > ready1 */
+    bool write_flat;              /* for the tests: rows of one colour are written out like the rest */
+    /*
+     * The living picture changes a few lines a frame: the new one is made in spare, a buffer of the
+     * same size (or NULL: made straight over the old), and then copied over band by band.
+     */
+    uint16_t *spare;
+    living_t making;              /* the sky the new picture is of */
+    uint16_t making_picture, have_picture;  /* world's numbers: the one being made, the one shown */
+    int made, shown;              /* lines made (-1: nothing under way) and copied over */
     render_op_t ops[2][MAX_OPS];
     bool still;                   /* the list is for the still picture: when full, paint it and go on */
     rect_t still_area;
@@ -51,7 +65,7 @@ typedef struct render {
     int nrects;
 } render_t;
 
-void render_init(render_t *r, uint16_t *fb, uint16_t *bg, void (*load_scene)(scene_t, uint16_t *));
+void render_init(render_t *r, uint16_t *fb, uint16_t *bg);
 /*
  * Draws this frame. Afterwards r->rects[0 .. r->nrects-1] cover every pixel that changed.
  * It takes note of what has been drawn in ink since last time and forgets it in the world.

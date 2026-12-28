@@ -40,12 +40,11 @@
    on its own; the software only ever listens. */
 #define POWER_KEY_SHORT_MS    1000    /* let go sooner than this: sleep or wake. Longer does nothing. */
 #define POWER_KEY_STUCK_MS   15000    /* down this long without a break: not a button, stop listening */
-#define POWER_KEY_QUIET_MS    2000    /* after it put the screen to sleep, movement does not count: the
-                                         hand is still on it */
 
 /* ---- how often things run */
 #define MOTION_READ_AWAKE_MS     10
 #define MOTION_READ_ASLEEP_MS    37   /* not a multiple of mains hum, so it does not alias to a steady push */
+#define MOTION_READ_OFF_MS      500   /* put off and the chip asleep: only "on its face" is left to know */
 #define SCREEN_ASLEEP_FRAME_MS   50
 
 /* ---- burn-in: shift the whole picture a little now and then */

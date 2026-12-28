@@ -1,4 +1,5 @@
 #include "world.h"
+#include "life.h"
 
 #include <math.h>
 #include <string.h>
@@ -29,12 +30,11 @@ static float rnd(world_t *w)
     return (float)(x >> 8) / 16777216.0f;
 }
 
-void world_init(world_t *w, scene_t scene, int color, uint32_t seed)
+void world_init(world_t *w, int color, uint32_t seed)
 {
     memset(w, 0, sizeof *w);
     w->b.x = SCREEN_C;
     w->b.y = HOME_Y;
-    w->scene = (unsigned)scene < SCENE_COUNT ? scene : SCENE_SUNSET;
     w->color = w->own_color = color >= 0 && color < BRICK_COLORS ? color : 0;
     w->blink_t = 2.0f;
     w->sel = SEL_NONE;
@@ -47,6 +47,8 @@ void world_init(world_t *w, scene_t scene, int color, uint32_t seed)
     w->pose.shadow = 74;
     fun_clear(w);
     apps_init(w);
+    /* until the board says otherwise the time is not known: the small town at sunset */
+    world_set_outside(w, &(outside_t){ 0 });
 }
 
 bool world_on_brick(const world_t *w, float x, float y)
@@ -54,52 +56,156 @@ bool world_on_brick(const world_t *w, float x, float y)
     return fabsf(x - w->b.x) < 94 && y > w->b.y - 150 && y < w->b.y + 18;
 }
 
+/*
+ * How the Brick moves. A finger flicks, drags or drops it, and a tilt rolls it, always: nothing has
+ * to be switched on. Once it has stayed put for a moment it glides back to its place.
+ */
+#define TILT_FROM 0.2f          /* of full tilt: nothing under about 5 degrees from how it is held */
+#define ROLL_PULL 1000.0f       /* px/s2 at full tilt */
+#define ROLL_DRAG 1.5f
+#define ROLL_STOP_DRAG 4.0f     /* level again it soon comes to rest */
+#define ROLL_TOP 700.0f         /* px/s from tilt alone */
+#define STEPS_S .15f            /* a tilt is felt averaged over this long, so that walking mostly cancels out */
+#define LOOSEN_S .4f            /* a tilt has to last to set it rolling: this long to its full pull */
+#define LOOSEN_FROM .33f        /* (longer for a pull weaker than this), */
+#define LEAVES_AT .5f           /* and halfway there it leaves its place, */
+#define STIFFEN_S .9f           /* and after this long without a tilt it starts gently again */
+#define HELD_FIRM_S .2f
+#define THROW_FRICTION 1.5f
+#define THROW_FROM 200.0f       /* px/s: slower than this when let go, it is only put down */
+#define THROW_TOP 1500.0f
+#define THROW_OVER 45.0f
+#define FLICK_FROM 450.0f       /* px/s: a short touch that leaves the Brick this fast flicks it, */
+#define FLICK_SHORT_S .25       /* short being less than this since it set off; */
+#define FLICK_LATE_FROM 700.0f  /* a longer one, which may have been petting, has to be this fast */
+#define FLICK_PX 20.0f          /* and it has to have gone this far */
+#define STARS_FROM 350.0f       /* px/s into the rim: a softer throw only knocks */
+#define NOTE_FROM 250.0f        /* a quiet note for a roll into the rim harder than this, */
+#define NOTE_APART_S .5         /* no more often than this */
+#define SETTLED_PX 15.0f        /* settled: stayed this close */
+#define SETTLED_S 2.0f          /* for this long */
+#define NEAR_PX 45.0f           /* this near its place it does not wait that long */
+#define NEAR_S .6f
+
+#define FACE_HOLD_S .35f        /* an expression lasts at least this */
+#define FACE_BACK_S .35f        /* a finger this long without moving has stopped */
+
+static bool caught(const world_t *w) { return w->p.on && w->b.grab && !w->b.held; }
+
+static float from_home(const brick_body_t *b) { return hypotf(b->x - HOME_X, b->y - HOME_Y); }
+
+/* how hard the tilt pulls, 0 to 1: from nothing at TILT_FROM, with no step */
+static float tilt_pull(const world_t *w)
+{
+    if (w->dozing) return 0;
+    const float u = clampf((hypotf(w->b.tilt_x, w->b.tilt_y) - TILT_FROM) / (1 - TILT_FROM), 0, 1);
+    return u * (1.7f - .7f * u);        /* a small tilt already does something */
+}
+
+static void settle(world_t *w, float dt)
+{
+    brick_body_t *b = &w->b;
+    if (!b->away) return;
+    if (caught(w) || b->held || b->free || hypotf(b->x - b->rest_x, b->y - b->rest_y) >= SETTLED_PX) {
+        b->rest_x = b->x;
+        b->rest_y = b->y;
+        b->rest_s = 0;
+        return;
+    }
+    b->rest_s += dt;
+    if (w->dozing || (tilt_pull(w) <= 0 && b->rest_s >= (from_home(b) < NEAR_PX ? NEAR_S : SETTLED_S))) {
+        b->away = false;
+        b->gliding = true;
+    }
+}
+
+/* off its place: from here it moves freely, until it has settled */
+static void leave_place(brick_body_t *b)
+{
+    b->gliding = false;
+    if (b->away) return;
+    b->away = true;
+    b->rest_x = b->x;
+    b->rest_y = b->y;
+    b->rest_s = 0;
+}
+
 static void physics(world_t *w, float dt)
 {
     brick_body_t *b = &w->b;
-    const float tilt = hypotf(w->tilt_x, w->tilt_y);
+    b->tilt_x += (w->tilt_x - b->tilt_x) * fminf(1, dt / STEPS_S);
+    b->tilt_y += (w->tilt_y - b->tilt_y) * fminf(1, dt / STEPS_S);
+    const float tilt = hypotf(b->tilt_x, b->tilt_y);
+    const bool stopped_by_finger = caught(w);
+    float u = stopped_by_finger ? 0 : tilt_pull(w);
+    b->loose = clampf(b->loose + (u > 0 ? fminf(1, u / LOOSEN_FROM) * dt / LOOSEN_S : -dt / STIFFEN_S), 0, 1);
+    const float pull = u > 0 ? ROLL_PULL * u * b->loose / tilt : 0;
 
     if (b->held) {
-        b->vx += ((w->p.x - b->x) * 420 - b->vx * 32) * dt;
-        b->vy += ((w->p.y + BRICK_MID - b->y) * 420 - b->vy * 32) * dt;
-    } else if (tilt > .12f || b->free) {
-        b->vx += w->tilt_x * 1500 * dt;
-        b->vy += w->tilt_y * 1500 * dt;
-        const float f = expf(-1.5f * dt);
-        b->vx *= f;
-        b->vy *= f;
-        if (tilt <= .12f && hypotf(b->vx, b->vy) < 45) {
-            b->free = false;
-            fun_settled(w);
-        }
+        /* it comes along softly at first, and then sticks to the finger */
+        b->held_s += dt;
+        const float k = 420 * clampf(b->held_s / HELD_FIRM_S, .15f, 1);
+        b->vx += ((w->p.x - b->x) * k - b->vx * 32) * dt;
+        b->vy += ((w->p.y + BRICK_MID - b->y) * k - b->vy * 32) * dt;
     } else {
-        b->vx += ((HOME_X - b->x) * 130 - b->vx * 14) * dt;
-        b->vy += ((HOME_Y - b->y) * 130 - b->vy * 14) * dt;
+        if (u > 0 && b->loose >= LEAVES_AT) leave_place(b);
+        if (b->away) {
+            const float drag = stopped_by_finger ? 12 : b->free ? THROW_FRICTION : ROLL_STOP_DRAG + (ROLL_DRAG - ROLL_STOP_DRAG) * fminf(1, u * 4);
+            const float before = hypotf(b->vx, b->vy), f = expf(-drag * dt);
+            b->vx = (b->vx + b->tilt_x * pull * dt) * f;
+            b->vy = (b->vy + b->tilt_y * pull * dt) * f;
+            /* a throw may be faster than a tilt can make it, but a tilt never speeds it up past that */
+            const float v = hypotf(b->vx, b->vy), top = fmaxf(ROLL_TOP, before);
+            if (v > top) b->vx *= top / v, b->vy *= top / v;
+            b->thrown *= f;
+            if (b->free && (b->thrown < THROW_OVER || v < THROW_OVER)) {
+                b->free = false;
+                fun_settled(w);
+            }
+        } else {
+            /* at its place on a spring; coming back from further away it glides there, not past it */
+            const float k = (b->gliding ? 70 : 130) * fmaxf(0, 1 - b->loose / LEAVES_AT), drag = b->gliding ? 17 : 14;
+            b->vx += ((HOME_X - b->x) * k + b->tilt_x * pull - b->vx * drag) * dt;
+            b->vy += ((HOME_Y - b->y) * k + b->tilt_y * pull - b->vy * drag) * dt;
+            if (b->gliding && from_home(b) < 2) b->gliding = false;
+        }
     }
     b->x += b->vx * dt;
     b->y += b->vy * dt;
-
-    /* bounce off the round rim */
-    const float x = b->x - SCREEN_C, y = b->y - BRICK_MID - SCREEN_C, d = hypotf(x, y);
+    /* the round edge of the glass */
+    const float cx = b->x - SCREEN_C, cy = b->y - BRICK_MID - SCREEN_C, d = hypotf(cx, cy);
     if (d > BOUNCE_R) {
-        const float nx = x / d, ny = y / d, v = b->vx * nx + b->vy * ny;
+        const float nx = cx / d, ny = cy / d, v = b->vx * nx + b->vy * ny;
         b->x -= nx * (d - BOUNCE_R);
         b->y -= ny * (d - BOUNCE_R);
         if (v > 0) {
-            b->vx -= 1.65f * v * nx;
-            b->vy -= 1.65f * v * ny;
-            if (v > 150) {
+            /* A thrown one springs back, one that has rolled there only a little. What a tilt adds
+               to a throw does not count towards stars. */
+            const float hit = b->free ? fminf(v, b->thrown) : 0;
+            const float back = b->free || b->held ? 1.65f : 1.3f;
+            b->vx -= back * v * nx;
+            b->vy -= back * v * ny;
+            b->thrown *= .65f;
+            if (hit > STARS_FROM) {
                 b->qv += fminf(9, v / 90);
                 sound_note(150 + v / 6, .07f, WAVE_TRIANGLE, .3f, 0, 0);
                 w->blink_t = .1f;
-                fun_bounce(w, nx, ny, v);
+                fun_bounce(w, nx, ny, hit);
+            } else if (!b->held && v > 60) {
+                b->qv += fminf(3, v / 180);
+                if (v > NOTE_FROM && w->now - b->knock_at >= NOTE_APART_S) {
+                    b->knock_at = w->now;
+                    sound_note(150 + v / 6, .05f, WAVE_TRIANGLE, .12f, 0, 0);
+                }
             }
         }
     }
     b->qv += (-b->q * 380 - b->qv * 11) * dt;
     b->q = clampf(b->q + b->qv * dt, -.28f, .32f);
-    b->pet = fmaxf(0, b->pet - dt * .8f);
-    b->tk = fmaxf(0, b->tk - dt * 1.2f);
+    /* when the finger stops, what it set off dies down quickly */
+    const bool stopped = w->p.still > FACE_BACK_S;
+    b->pet = fmaxf(0, b->pet - dt * (stopped ? 2.5f : .8f));
+    b->tk = fmaxf(0, b->tk - dt * (stopped ? 3.0f : 1.2f));
 }
 
 /* ------------------------------------------------------------ Flappy Brick */
@@ -334,21 +440,108 @@ void world_go(world_t *w, view_t view, float x, float y)
     sound_note(520, .06f, WAVE_TRIANGLE, .3f, 0, 0);
 }
 
+static bool in_app(const world_t *w) { return w->view >= VIEW_FIRST_APP && w->view < VIEW_FIRST_APP + APP_COUNT; }
+
+/* a finger in an app when a talk screen comes up: ended as if lifted, so the app is as it was */
+static void touch_end(world_t *w, double t)
+{
+    if (!w->p.on || w->p.talk) return;
+    const bool apps_has_it = in_app(w) && !w->p.edge;     /* one at the bottom edge it never heard of */
+    w->p.edge = EDGE_NONE;
+    w->p.t_up = t;
+    if (apps_has_it) apps_up(w, false);
+    w->p.on = false;
+    w->b.held = w->b.grab = false;
+    w->sel = SEL_NONE;
+}
+
 void world_button(world_t *w, bool pressed, double t)
 {
     if (!pressed) {
         /* held since start-up does not count: it has to be seen up first */
-        if (w->button_down && t - w->button_since < 1.0) {
-            const bool app = w->view >= VIEW_FIRST_APP && w->view < VIEW_FIRST_APP + APP_COUNT;
-            const view_t to = w->view == VIEW_HOME ? VIEW_APPS : app ? VIEW_APPS : VIEW_HOME;
-            world_go(w, to, SCREEN_C, SCREEN_C);
+        if (w->button_down) {
+            if (w->talk.held) {
+                talkui_release(w, t);
+            } else if (t - w->button_since < TALKUI_HOLD_S && !w->button_woke) {
+                if (!world_talking(w) || !talkui_press(w)) {
+                    const view_t to = w->view == VIEW_HOME || in_app(w) ? VIEW_APPS : VIEW_HOME;
+                    world_go(w, to, SCREEN_C, SCREEN_C);
+                }
+            }
         }
         w->button_seen_up = true;
-        w->button_down = false;
+        w->button_down = w->button_woke = false;
+        w->talk.held = false;
     } else if (w->button_seen_up && !w->button_down) {
         w->button_down = true;
         w->button_since = t;
+    } else if (w->button_down && !w->talk.held && t - w->button_since >= TALKUI_HOLD_S) {
+        touch_end(w, t);
+        talkui_hold(w, w->button_since);
     }
+}
+
+void world_button_forget(world_t *w)
+{
+    w->button_down = w->button_woke = false;
+    w->talk.held = false;
+}
+
+void world_button_woke(world_t *w, double since)
+{
+    if (w->button_down || !w->button_seen_up) return;
+    w->button_down = w->button_woke = true;
+    w->button_since = since;
+}
+
+/*
+ * A swipe up from the bottom edge leaves an app, as the button does. The app does not hear of a
+ * touch there until it is clear that it is not that swipe, so leaving draws, sets and presses nothing.
+ */
+#define EDGE_RIM_PX 38.0f       /* a touch that comes down this near the glass's edge, */
+#define EDGE_SIDE_PX 110.0f     /* and no further to the side of its bottom, may be one */
+#define EDGE_WAIT_S .35f        /* a finger that has not set off by then is the app's */
+#define EDGE_WAIT_PX 14.0f      /* and this far on, its direction tells */
+#define EDGE_LEAVE_PX 120.0f    /* so far up, the app is left; */
+#define EDGE_FLICK_PX 70.0f     /* or on lifting from a quick one, already here */
+#define EDGE_FLICK 500.0f       /* px/s */
+#define EDGE_PLAY_PX 170.0f     /* in the middle of a game only this far, and no quick one */
+
+static bool at_bottom_edge(float x, float y)
+{
+    return y > SCREEN_C && fabsf(x - SCREEN_C) <= EDGE_SIDE_PX
+           && hypotf(x - SCREEN_C, y - SCREEN_C) >= SCREEN_C - EDGE_RIM_PX;
+}
+
+static bool playing(const world_t *w) { return w->view == VIEW_FLAPPY && w->game.run && !w->game.dead; }
+
+static void edge_give(world_t *w)
+{
+    w->p.edge = EDGE_NONE;
+    if (w->view != VIEW_FLAPPY) apps_down(w, w->p.sx, w->p.sy);
+}
+
+/* true while the finger is not the app's */
+static bool edge_move(world_t *w)
+{
+    brick_pointer_t *p = &w->p;
+    const float up = p->sy - p->y, across = fabsf(p->x - p->sx);
+    if (p->edge == EDGE_WAIT && hypotf(up, across) >= EDGE_WAIT_PX) {
+        if (up > across * 1.5f) p->edge = EDGE_SWIPE;
+        else edge_give(w);
+    }
+    if (p->edge == EDGE_SWIPE && up >= (playing(w) ? EDGE_PLAY_PX : EDGE_LEAVE_PX)) world_go(w, VIEW_APPS, SCREEN_C, SCREEN_C);
+    return p->edge != EDGE_NONE;
+}
+
+/* true when the lifted finger was never the app's */
+static bool edge_up(world_t *w)
+{
+    const brick_pointer_t *p = &w->p;
+    if (p->edge == EDGE_WAIT) edge_give(w);         /* a tap */
+    if (p->edge != EDGE_SWIPE) return false;
+    if (!playing(w) && p->sy - p->y >= EDGE_FLICK_PX && p->t_up - p->t_move <= .09 && p->vy < -EDGE_FLICK) world_go(w, VIEW_APPS, SCREEN_C, SCREEN_C);
+    return true;
 }
 
 static void step_bits(world_t *w, float dt)
@@ -371,25 +564,39 @@ void world_step(world_t *w, float dt)
     if (!(dt > .001f)) dt = .001f;      /* also catches zero, negative and not-a-number */
     if (dt > MAX_FRAME) dt = MAX_FRAME;
     w->now += (double)dt;
+    w->p.still += dt;
     w->dizzy = fmaxf(0, w->dizzy - dt);
 
     const float ease = fminf(1, dt * 12);
     w->tilt_x += (w->tilt_tx - w->tilt_x) * ease;
     w->tilt_y += (w->tilt_ty - w->tilt_y) * ease;
+    life_step(w, dt);
+    if (world_talking(w)) {         /* what is behind the talk screen waits */
+        life_wake(w);
+        return;
+    }
 
     if (w->view == VIEW_FLAPPY) {
         const int n = (int)ceilf(dt / GAME_STEP);
         for (int i = 0; i < n; i++) flappy_step(w, dt / (float)n);
     }
+    if (w->p.on && w->p.edge == EDGE_WAIT && (w->p.edge_s += dt) >= EDGE_WAIT_S) edge_give(w);
     apps_step(w, dt);
     if (w->view != VIEW_HOME) {
+        if (w->b.away || w->b.held || w->b.gliding) {   /* coming back, it stands in its place */
+            w->b.away = w->b.gliding = w->b.free = w->b.held = false;
+            w->b.loose = w->b.thrown = 0;
+            w->b.x = HOME_X;
+            w->b.y = HOME_Y;
+            w->b.vx = w->b.vy = 0;
+        }
         step_bits(w, dt);
         return;
     }
 
     if (w->hop_at > 0 && w->now >= w->hop_at) {
         w->hop_at = 0;
-        if (!w->b.held && !w->b.free) {
+        if (!w->b.held && !w->b.away) {
             w->b.vy -= 260;
             w->b.qv += 2.5f;
         }
@@ -397,6 +604,7 @@ void world_step(world_t *w, float dt)
 
     const int n = (int)ceilf(dt / MAX_STEP);
     for (int i = 0; i < n; i++) physics(w, dt / (float)n);
+    settle(w, dt);
 
     brick_body_t *b = &w->b;
     const float now = (float)fmod(w->now, 3600.0 * 24);
@@ -437,6 +645,15 @@ void world_step(world_t *w, float dt)
     blink = look.blink && (face == FACE_REST || face == FACE_OPEN || face == FACE_WAIT);
     lean = look.lean;
 
+    /* An expression holds a moment, so that two never flicker. A poke's squeeze comes at once, and
+       so does the plain face when the finger has stopped. */
+    w->expression_s += dt;
+    const bool at_once = face == FACE_SQUEEZE || (w->p.still > FACE_BACK_S && face == (b->held ? FACE_WAIT : FACE_REST));
+    if (face != w->expression && (at_once || w->expression_s >= FACE_HOLD_S)) {
+        w->expression = face;
+        w->expression_s = 0;
+    }
+    face = w->expression;
     if (world_low_battery(w) && face == FACE_REST) face = FACE_HEAVY;
     /* the cable went in: look down at it, then be pleased. A touch or a shake comes first. */
     const float since = (float)(w->now - w->power.react_at);
@@ -476,14 +693,137 @@ void world_step(world_t *w, float dt)
 
 void world_touch_down(world_t *w, float x, float y, double t)
 {
+    life_wake(w);
     w->power.react_at = -100;       /* a touch is answered as always */
-    w->p = (brick_pointer_t){ .on = true, .x = x, .y = y, .sx = x, .sy = y, .t_down = t, .t_move = t };
+    w->p = (brick_pointer_t){ .on = true, .x = x, .y = y, .sx = x, .sy = y, .t_down = t, .t_move = t, .ax = x, .ay = y,
+                              .go_x = x, .go_y = y, .go_at = t, .there_at = t };
     w->link.pressed_rev = w->link.v.confirm_rev;
     w->b.grab = false;
-    if (w->view == VIEW_HOME) w->b.grab = world_on_brick(w, x, y);
-    else if (w->view == VIEW_APPS) ring_point(w, x, y);
-    else if (w->view == VIEW_FLAPPY) flappy_tap(w);
-    else apps_down(w, x, y);
+    if (world_talking(w)) {         /* a talk screen is all there is to touch */
+        w->p.talk = true;
+        talkui_down(w);
+        return;
+    }
+    if (w->view == VIEW_HOME) {
+        w->b.grab = world_on_brick(w, x, y);
+        if (!w->b.grab && !w->dozing && y >= 48 && y <= 150 && fabsf(x - SCREEN_C) <= 110)
+            w->p.reach_ms = 1;
+    } else if (w->view == VIEW_APPS) ring_point(w, x, y);
+    else {
+        if (in_app(w) && at_bottom_edge(x, y)) w->p.edge = EDGE_WAIT;
+        if (w->view == VIEW_FLAPPY) flappy_tap(w);      /* at once: the game cannot wait */
+        else if (!w->p.edge) apps_down(w, x, y);
+    }
+}
+
+#define STRETCH_PX 10.0f    /* directions are judged over stretches this long */
+#define FAST 450.0f         /* px/s: a stroke this fast is part of a tickle, a slower one pets */
+#define REST_S .3           /* a finger that has gone nowhere for this long has rested */
+#define TICKLE_S .6         /* a tickle goes on this long after its last turn */
+#define WAVE_S .3           /* turning back this soon after it was picked up, */
+#define WAVE_PX 60.0f       /* and no further off than this, was a wide tickle and no pick-up */
+#define PET_PX 40.0f        /* a petting finger may wander this far off without picking it up */
+
+/* how far a finger is off the Brick when it stands at bx, by: 0 while on it */
+static float off_brick(float bx, float by, float x, float y)
+{
+    return fmaxf(0, fmaxf(fabsf(x - bx) - 94, fmaxf(by - 150 - y, y - by - 18)));
+}
+
+static bool tickling(const brick_pointer_t *p, double t) { return p->turned && t - p->turned_at < TICKLE_S; }
+
+/*
+ * A finger that came down on the Brick has moved. Strokes on it pet or tickle, and off its side the
+ * Brick comes along at once, unless it is being tickled.
+ */
+static void touch_on_brick(world_t *w, float d, double t)
+{
+    brick_pointer_t *p = &w->p;
+    brick_body_t *b = &w->b;
+    const float x = p->x, y = p->y, speed = hypotf(p->vx, p->vy);
+    const float gx = x - p->ax, gy = y - p->ay;
+    if (gx * gx + gy * gy >= STRETCH_PX * STRETCH_PX) {
+        if (t - p->there_at > REST_S) {         /* it had rested: a new movement, whatever it did before */
+            p->bent = p->turned = false;
+            p->gx = p->gy = p->fx = p->fy = 0;
+            p->go_x = p->ax;
+            p->go_y = p->ay;
+            p->go_at = fmax(p->there_at, t - .05);
+        }
+        p->there_at = t;
+        if (gx * p->gx + gy * p->gy < 0) p->bent = true;
+        p->gx = gx;
+        p->gy = gy;
+        p->ax = x;
+        p->ay = y;
+    }
+    if (speed > FAST) {
+        /* Only fast strokes set the direction, because a finger slows down as it turns and that
+           must not swallow the turn. */
+        const bool back = p->vx * p->fx + p->vy * p->fy < 0;
+        if (back && (!b->held || (t - p->held_at < WAVE_S && off_brick(p->hx, p->hy, x, y) <= WAVE_PX))) {
+            p->turned = true;
+            p->turned_at = t;
+            if (b->held) {          /* it was a tickle after all: it stays where it was */
+                b->held = false;
+                b->away = p->was_away;
+                b->gliding = !b->away;
+                b->vx *= .3f;
+                b->vy *= .3f;
+            }
+        }
+        if (!b->held && (back || (!p->fx && !p->fy))) b->tk = fminf(1.4f, b->tk + .24f);
+        p->fx = p->vx;
+        p->fy = p->vy;
+    }
+    if (b->held) return;
+    const float off = off_brick(b->x, b->y, x, y);
+    if (off > (p->bent ? PET_PX : 0) && !tickling(p, t)) {
+        p->held_at = t;
+        p->hx = b->x;
+        p->hy = b->y;
+        p->was_away = b->away;
+        b->held = true;
+        b->held_s = 0;
+        b->free = false;
+        leave_place(b);
+    } else if (off <= 0 && speed <= FAST) {
+        b->pet = fminf(1.2f, b->pet + d * .009f);       /* slow stroke: pet */
+    }
+}
+
+/*
+ * How fast the finger was going as it left, in vx and vy. A flick can be so short that the smoothed
+ * speed has not caught up, so a quick straight one also counts as its whole way over its whole time.
+ */
+static float lift_speed(const brick_pointer_t *p, double t, float *vx, float *vy)
+{
+    *vx = *vy = 0;
+    if (t - p->t_move > .09) return 0;                  /* held still before letting go */
+    *vx = p->vx;
+    *vy = p->vy;
+    const float took = (float)(p->t_move - p->go_at);
+    if (!p->bent && took > .012f && took < .16f) {
+        const float ax = (p->x - p->go_x) / took, ay = (p->y - p->go_y) / took;
+        if (hypotf(ax, ay) > hypotf(*vx, *vy)) *vx = ax, *vy = ay;
+    }
+    return hypotf(*vx, *vy);
+}
+
+static void throw_it(world_t *w, float vx, float vy, float v)
+{
+    brick_body_t *b = &w->b;
+    const float k = v > THROW_TOP ? THROW_TOP / v : 1;
+    b->vx = vx * k;
+    b->vy = vy * k;
+    b->free = v > THROW_FROM;
+    b->thrown = v * k;
+    b->loose = 1;
+    leave_place(b);
+    b->rest_x = b->x;
+    b->rest_y = b->y;
+    b->rest_s = 0;
+    fun_let_go(w);
 }
 
 void world_touch_move(world_t *w, float x, float y, double t)
@@ -499,25 +839,14 @@ void world_touch_move(world_t *w, float x, float y, double t)
     p->x = x;
     p->y = y;
     p->moved += d;
+    if (p->reach_ms && (fabsf(x - p->sx) > 12 || fabsf(y - p->sy) > 12)) p->missed = true;
     p->t_move = t;
+    p->still = 0;
+    if (p->talk) return;
 
     if (w->view == VIEW_APPS) ring_point(w, x, y);
-    else if (w->view != VIEW_HOME) apps_move(w, x, y);
-    if (w->view != VIEW_HOME || !b->grab) return;
-    const float speed = hypotf(p->vx, p->vy);
-    if (!b->held && world_on_brick(w, x, y)) {
-        const int s = p->vx > 0 ? 1 : p->vx < 0 ? -1 : 0;
-        if (speed > 450) {
-            /* fast, back and forth: tickle. Only fast strokes set the direction, because a
-               finger slows down as it turns and that must not swallow the turn. */
-            if (s && s != b->dir) b->tk = fminf(1.4f, b->tk + .24f);
-            if (s) b->dir = s;
-        } else {
-            b->pet = fminf(1.2f, b->pet + d * .009f);                  /* slow stroke: pet */
-        }
-    } else if (!b->held && b->tk < .4f) {
-        b->held = true;                                                /* dragged off itself: picked up */
-    }
+    else if (w->view != VIEW_HOME && !edge_move(w)) apps_move(w, x, y);
+    if (w->view == VIEW_HOME && b->grab) touch_on_brick(w, d, t);
 }
 
 /* A swipe that did not start on the Brick: up opens the ring, down the controls, sideways changes Brick. */
@@ -535,6 +864,10 @@ void world_touch_up(world_t *w, double t)
     if (!p->on) return;
     p->on = false;
     p->t_up = t;
+    if (p->talk) {
+        talkui_up(w, p->moved < 16 && t - p->t_down < .6);
+        return;
+    }
 
     if (w->view == VIEW_APPS) {
         const int s = ring_near(p->x, p->y);
@@ -552,17 +885,22 @@ void world_touch_up(world_t *w, double t)
     }
     const bool tap = p->moved < 16 && t - p->t_down < .6;
     if (w->view != VIEW_HOME) {
-        apps_up(w, tap);
+        if (!edge_up(w)) apps_up(w, tap);
         return;
     }
 
+    float vx, vy;
+    const float v = lift_speed(p, t, &vx, &vy);
     if (b->held) {
         b->held = false;
-        b->free = true;
-        fun_let_go(w);
-        const float k = t - p->t_move > .09 ? 0.0f : 1.0f;    /* held still before letting go: no fling */
-        b->vx = clampf(p->vx * k, -1700, 1700);
-        b->vy = clampf(p->vy * k, -1700, 1700);
+        throw_it(w, vx, vy, v);
+        return;
+    }
+    /* a flick: the finger went off fast, however short the way, and was not tickling */
+    if (b->grab && !tickling(p, t) && v > (!p->bent && t - p->go_at < FLICK_SHORT_S ? FLICK_FROM : FLICK_LATE_FROM)
+        && hypotf(p->x - p->go_x, p->y - p->go_y) >= FLICK_PX) {
+        b->tk = 0;
+        throw_it(w, vx, vy, v);
         return;
     }
     if (!b->grab && !tap) {
@@ -581,12 +919,14 @@ void world_set_tilt(world_t *w, float x, float y)
 
 void world_shake(world_t *w)
 {
+    life_wake(w);
+    if (world_talking(w)) return;
     /* in these, hard movement is part of using them, or would lose something */
     if (w->view == VIEW_BALANCE || w->view == VIEW_DRAW || w->view == VIEW_FLAPPY || w->view == VIEW_SETUP
         || w->view == VIEW_LINK)
         return;
     world_go(w, VIEW_HOME, SCREEN_C, SCREEN_C);
-    w->dizzy = 2.8f;
+    w->dizzy = 2.0f;
     fun_shaken(w);
 }
 
@@ -645,6 +985,8 @@ void world_set_charge(world_t *w, int percent, unsigned flags)
 
 void world_doze(world_t *w)
 {
+    talkui_doze(w);
+    w->button_down = false;         /* a release in the dark would not be seen */
     w->resume = w->view >= VIEW_FIRST_APP && w->view < VIEW_FIRST_APP + APP_COUNT ? w->view : VIEW_HOME;
     /* put out while a link is being made: it is not given up, and waking comes back to it */
     if (linkview_busy(w)) {
@@ -655,7 +997,8 @@ void world_doze(world_t *w)
     w->icons.mode = ICONS_GONE;
     w->hop_at = 0;
     w->p.on = false;
-    w->b.held = w->b.grab = false;
+    w->b.held = w->b.grab = w->b.free = false;
+    w->b.loose = w->b.thrown = 0;
     w->dozing = true;
     w->dizzy = 0;
     w->b.pet = w->b.tk = 0;

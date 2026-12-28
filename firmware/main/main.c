@@ -4,6 +4,7 @@
  */
 #include <stdatomic.h>
 #include <string.h>
+#include <time.h>
 
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
@@ -17,6 +18,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -26,8 +28,13 @@
 #include "qmi8658.h"
 
 #include "audio.h"
+#include "boot_log.h"
+#include "sleeper.h"
+#include "keep.h"
 #include "link_net.h"
 #include "motion.h"
+#include "life.h"
+#include "wake.h"
 #include "net.h"
 #include "power.h"
 #include "render.h"
@@ -37,7 +44,10 @@
 #endif
 #include "songfiles.h"
 #include "sound.h"
+#include "talk_board.h"
+#include "touch.h"
 #include "world.h"
+#include "memwatch.h"
 
 static const char *TAG = "brick";
 
@@ -45,36 +55,52 @@ static const char *TAG = "brick";
 #define LVGL_LINES 2        /* LVGL draws one black screen at start-up and nothing after it */
 #define SIDE_BUTTON GPIO_NUM_0     /* BOOT; low while pressed */
 #define POWER_BUTTON GPIO_NUM_3    /* PWR; high while pressed, the board has its own resistor */
+#define PANEL_TE GPIO_NUM_13       /* the panel's sync line; only ever an input */
 
-/* ------------------------------------------------------------ scenes, built into the image */
+/* ------------------------------------------------------------ memory while starting up */
 
-#define SCENE_ASSET(name)                                                    \
-    extern const uint8_t name##_start[] asm("_binary_scene_" #name "_bin_start"); \
-    extern const uint8_t name##_end[] asm("_binary_scene_" #name "_bin_end");
-SCENE_ASSET(sunset)
-SCENE_ASSET(night)
-SCENE_ASSET(rain)
+#define WATCH_EVERY_US 20000
+#define WATCH_FOR_US (60 * 1000000LL)
 
-static void load_scene(scene_t scene, uint16_t *dst)
+/* What is left of the internal memory after a step of starting up, and the lowest it has been. */
+static void started(const char *what)
 {
-    const size_t size = SCREEN_PX * SCREEN_PX * sizeof(uint16_t);
-    const uint8_t *src = NULL, *end = NULL;
-    if (scene == SCENE_SUNSET) src = sunset_start, end = sunset_end;
-    else if (scene == SCENE_NIGHT) src = night_start, end = night_end;
-    else if (scene == SCENE_RAIN) src = rain_start, end = rain_end;
+    ESP_LOGI(TAG, "start: %s: internal free %u, lowest %u", what,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)memwatch_lowest());
+}
 
-    if (src && (size_t)(end - src) == size) memcpy(dst, src, size);
-    else memset(dst, 0, size);      /* Black */
+/* Much of starting up happens on other tasks, at once. So the lowest point is also watched: a line
+   each time it goes down, whose time in the log stands among the other tasks' lines. */
+static void watch_low(void *timer)
+{
+    static size_t low = SIZE_MAX;
+    const size_t now = memwatch_lowest();
+    if (now < low) {
+        low = now;
+        ESP_LOGI(TAG, "start: lowest internal now %u, free %u", (unsigned)now,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    }
+    if (esp_timer_get_time() > WATCH_FOR_US) esp_timer_stop(*(esp_timer_handle_t *)timer);
+}
+
+static void watch_memory(void)
+{
+    static esp_timer_handle_t timer;
+    const esp_timer_create_args_t args = { .callback = watch_low, .arg = &timer, .name = "memory" };
+    if (esp_timer_create(&args, &timer) == ESP_OK) esp_timer_start_periodic(timer, WATCH_EVERY_US);
 }
 
 /* ------------------------------------------------------------ motion sensor */
 
 static _Atomic int s_tilt_x, s_tilt_y;     /* thousandths */
-static atomic_bool s_shaken, s_moved;
+static atomic_bool s_shaken, s_moved, s_jolted;
+static atomic_int s_lift;      /* +1 or -1 until the screen has heard of a lift */
 static _Atomic int s_gravity_x, s_gravity_y, s_face_z;  /* thousandths, along the screen */
 static _Atomic int s_raw_x, s_raw_y, s_raw_z;            /* thousandths, as the chip says: for the log */
 static atomic_bool s_in_hand;
 static atomic_bool s_asleep;               /* the screen is off: read the sensor less often */
+static atomic_bool s_put_off;              /* and by the power button: movement cannot light it */
 
 /* Runs on its own, so a missing or stuck sensor never holds up the screen. */
 static void motion_task(void *arg)
@@ -96,12 +122,18 @@ static void motion_task(void *arg)
         return;
     }
     motion_init(&motion);
+    started("motion");
+    static wake_t wake;
+    wake_init(&wake);
     ESP_LOGI(TAG, "Motion sensor started");
 
     int64_t last = esp_timer_get_time();
     int failures = 0;
+    bool slept = false;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(s_asleep ? MOTION_READ_ASLEEP_MS : MOTION_READ_AWAKE_MS));
+        /* put off and asleep, movement lights nothing: a look now and then keeps "on its face" right */
+        vTaskDelay(pdMS_TO_TICKS(!s_asleep ? MOTION_READ_AWAKE_MS
+                                 : s_put_off && sleeper_sleepy() ? MOTION_READ_OFF_MS : MOTION_READ_ASLEEP_MS));
         float x, y, z;
         if (qmi8658_read_accel(&imu, &x, &y, &z) != ESP_OK) {
             if (++failures == 100) {
@@ -120,8 +152,13 @@ static void motion_task(void *arg)
         const int64_t now = esp_timer_get_time();
         const float dt = (float)(now - last) / 1e6f;
         last = now;
+        if (slept && !s_asleep) motion_woken(&motion);
+        slept = s_asleep;
         if (motion_feed(&motion, x / 1000, y / 1000, z / 1000, dt)) s_shaken = true;
         if (motion.moving) s_moved = true;
+        const int lift = wake_feed(&wake, x / 1000, y / 1000, z / 1000, dt);
+        if (lift) s_lift = lift;
+        s_jolted = wake_jolted(&wake);
         s_tilt_x = (int)(motion.tilt_x * 1000);
         s_tilt_y = (int)(motion.tilt_y * 1000);
         s_gravity_x = (int)(motion.gravity_x * 1000);
@@ -145,6 +182,9 @@ static void read_inputs(screen_in_t *in)
     in->tilt_y = (float)s_tilt_y / 1000;
     in->shaken = atomic_exchange(&s_shaken, false);
     in->moved = atomic_exchange(&s_moved, false);
+    in->lift = atomic_exchange(&s_lift, 0);
+    in->jolted = s_jolted;
+    in->several = touch_several();
     in->button = gpio_get_level(SIDE_BUTTON) == 0;
     in->power_button = gpio_get_level(POWER_BUTTON) == 1;
     in->seconds = (double)esp_timer_get_time() / 1e6;
@@ -156,6 +196,7 @@ static void read_inputs(screen_in_t *in)
     in->battery = (int)(power & 0xff) - 1;
     in->charge = power >> 8;
     in->has_battery = true;
+    talk_board_in(&in->talk);
 #if BRICK_MEASURE
     measure_input(in);
 #endif
@@ -172,6 +213,8 @@ static void say(const char *line)
 #define AXP2101_STATUS1 0x00        /* bit 5: the cable's power is good, bit 3: a battery is connected */
 #define AXP2101_STATUS2 0x01        /* bits 6:5: charging or not, bits 2:0: the charger's step */
 #define AXP2101_PERCENT 0xA4        /* the chip's own fuel gauge */
+#define AXP2101_WHY_ON 0x20         /* what turned the chip on, and what last turned it off */
+#define AXP2101_WHY_OFF 0x21
 
 static i2c_master_dev_handle_t s_axp;
 
@@ -194,12 +237,23 @@ static void battery_start(void)
     }
 }
 
+/* The chip's own account of why it went on and off, for the list of starts. */
+static void note_start(void)
+{
+    uint8_t on = 0, off = 0;
+    if (!s_axp || !axp_read(AXP2101_WHY_ON, &on) || !axp_read(AXP2101_WHY_OFF, &off)) on = off = 0;
+    boot_log_start(on, off);
+    boot_log_say();
+}
+
 static void battery_look(void)
 {
     uint8_t status = 0, charger = 0, percent = 0;
     if (!s_axp) return;
     const bool ok = axp_read(AXP2101_STATUS1, &status) && axp_read(AXP2101_STATUS2, &charger)
                     && axp_read(AXP2101_PERCENT, &percent);
+    /* the chip's sleep goes by the reading as it comes: the cable must be seen at once */
+    sleeper_power(ok, ok && (status & 0x20));
     const bool changed = charge_look(&s_charge, ok, status, charger, percent);
     atomic_store(&s_power, (unsigned)(s_charge.percent + 1) | (unsigned)s_charge.flags << 8);
     if (changed)
@@ -236,6 +290,8 @@ static IRAM_ATTR bool strip_left(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_
     return woke == pdTRUE;
 }
 
+static int s_strips_held;       /* taken and not yet handed over: both, while a write waits its time */
+
 static uint16_t *strip_take(void)
 {
     if (xSemaphoreTake(s_strips_free, pdMS_TO_TICKS(1000)) != pdTRUE) {
@@ -244,6 +300,7 @@ static uint16_t *strip_take(void)
     }
     uint16_t *strip = s_strip[s_strip_next];
     s_strip_next = (s_strip_next + 1) % STRIPS;
+    s_strips_held++;
     return strip;
 }
 
@@ -253,12 +310,69 @@ _Static_assert(SCREEN_PX * STRIP_LINES * sizeof(uint16_t) <= 32768, "a strip mus
 
 static bool strip_send(int x0, int y0, int x1, int y1, uint16_t *px)
 {
+    s_strips_held--;
     const esp_err_t err = esp_lcd_panel_draw_bitmap(s_panel, x0, y0, x1, y1, px);
     if (err == ESP_OK) return true;
     ESP_LOGW(TAG, "A piece of the picture did not go out: %s", esp_err_to_name(err));
-    s_strip_next = (s_strip_next + STRIPS - 1) % STRIPS;    /* it is the next free one again */
+    /* it is the next free one again, unless the other is still waiting to be handed over */
+    if (!s_strips_held) s_strip_next = (s_strip_next + STRIPS - 1) % STRIPS;
     xSemaphoreGive(s_strips_free);
     return false;
+}
+
+/*
+ * The panel's sync line: it falls as the panel begins to read its memory, once a refresh. The
+ * panel was told to use it by the board package's start-up commands.
+ */
+static te_t s_te;
+static portMUX_TYPE s_te_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void te_changed(void *arg)
+{
+    (void)arg;
+    const bool level = gpio_get_level(PANEL_TE);
+    const int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL_ISR(&s_te_lock);
+    te_edge(&s_te, level, now);
+    portEXIT_CRITICAL_ISR(&s_te_lock);
+}
+
+static bool te_read(te_t *out)
+{
+    portENTER_CRITICAL(&s_te_lock);
+    *out = s_te;
+    portEXIT_CRITICAL(&s_te_lock);
+    return true;
+}
+
+/* to within a few microseconds: asleep while there is a millisecond or more to go */
+static void wait_until(int64_t us)
+{
+    int64_t left;
+    while ((left = us - esp_timer_get_time()) > 1100) vTaskDelay(1);
+    if (left > 0) esp_rom_delay_us((uint32_t)left);
+}
+
+/* Without it the screen is written as soon as it is painted, as before. */
+static void te_start_listening(void)
+{
+    const gpio_config_t cfg = {
+        .pin_bit_mask = 1ULL << PANEL_TE,
+        .mode = GPIO_MODE_INPUT,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+        .intr_type = GPIO_INTR_ANYEDGE,
+    };
+    esp_err_t err = gpio_config(&cfg);
+    if (err == ESP_OK) {
+        /* The touch chip's driver has installed the interrupt service by now, and asking for it twice
+           logs an error: it is only asked for when there is none. */
+        err = gpio_isr_handler_add(PANEL_TE, te_changed, NULL);
+        if (err == ESP_ERR_INVALID_STATE) {
+            err = gpio_install_isr_service(0);
+            if (err == ESP_OK) err = gpio_isr_handler_add(PANEL_TE, te_changed, NULL);
+        }
+    }
+    if (err != ESP_OK) ESP_LOGW(TAG, "The panel's sync line is not heard: %s", esp_err_to_name(err));
 }
 
 /* Takes the panel's link over from LVGL's adapter. Call with the screen's lock held. */
@@ -300,10 +414,12 @@ static bool panel_command(panel_cmd_t cmd)
         const bool off = panel_sent("off", esp_lcd_panel_disp_on_off(s_panel, false));
         const bool in = panel_send(LCD_CMD_SLPIN);
         s_asleep = true;
-        net_sleep(true);
+        sleeper_dark();
+        if (!talk_board_open()) net_sleep(true);    /* an open turn keeps the radio awake */
         return off && in;
     }
     if (cmd == PANEL_SLEEP_OUT) {
+        sleeper_lit();
         if (!panel_send(LCD_CMD_SLPOUT)) return false;
         s_asleep = false;
         net_sleep(false);
@@ -335,7 +451,7 @@ static void button_start(void)
 
 static nvs_handle_t s_nvs;
 static bool s_nvs_ok;
-static uint8_t s_saved_scene, s_saved_color;
+static uint8_t s_saved_color;
 static uint32_t s_saved_best;
 
 static void settings_load(void)
@@ -347,51 +463,68 @@ static void settings_load(void)
     }
     if (err == ESP_OK) err = nvs_open("brick", NVS_READWRITE, &s_nvs);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Settings not available (%s): scene and colour will not be kept", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Settings not available (%s): the colour will not be kept", esp_err_to_name(err));
         return;
     }
     s_nvs_ok = true;
-    nvs_get_u8(s_nvs, "scene", &s_saved_scene);   /* left at 0 if never saved */
-    nvs_get_u8(s_nvs, "color", &s_saved_color);
+    nvs_get_u8(s_nvs, "color", &s_saved_color);   /* left at 0 if never saved */
     nvs_get_u32(s_nvs, "best", &s_saved_best);
+}
+
+/* Writes to flash stop both cores, so each is counted and timed for the line about the screen. */
+static atomic_uint s_saves, s_save_longest_ms;
+
+static void save_took(int64_t began)
+{
+    const unsigned ms = (unsigned)((esp_timer_get_time() - began + 999) / 1000);
+    unsigned longest = atomic_load(&s_save_longest_ms);
+    while (ms > longest && !atomic_compare_exchange_weak(&s_save_longest_ms, &longest, ms)) { }
+    atomic_fetch_add(&s_saves, 1);
+}
+
+static void take_saves(uint32_t *count, uint32_t *longest_ms)
+{
+    *count = atomic_exchange(&s_saves, 0);
+    *longest_ms = atomic_exchange(&s_save_longest_ms, 0);
 }
 
 static bool best_save(uint32_t best)
 {
     if (!s_nvs_ok) return false;
+    const int64_t began = esp_timer_get_time();
     if (nvs_set_u32(s_nvs, "best", best) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) {
         ESP_LOGW(TAG, "Could not save the best score");
         return false;
     }
+    save_took(began);
     s_saved_best = best;
     return true;
 }
 
-static void settings_save(uint8_t scene, uint8_t color)
+static bool settings_save(uint8_t color)
 {
-    if (!s_nvs_ok) return;
-    if (nvs_set_u8(s_nvs, "scene", scene) == ESP_OK && nvs_set_u8(s_nvs, "color", color) == ESP_OK
-        && nvs_commit(s_nvs) == ESP_OK) {
-        s_saved_scene = scene;
-        s_saved_color = color;
-    } else {
-        ESP_LOGW(TAG, "Could not save the scene and colour");
+    if (!s_nvs_ok) return false;
+    const int64_t began = esp_timer_get_time();
+    if (nvs_set_u8(s_nvs, "color", color) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) {
+        ESP_LOGW(TAG, "Could not save the colour");
+        return false;
     }
+    save_took(began);
+    s_saved_color = color;
+    return true;
 }
 
 /* the apps: controls, track, and which way is up */
 static kept_t s_kept;
 static bool s_kept_held, s_level_held;     /* a record may be there that did not read: never written over */
 
-/* True unless the record is there and could not be read; *size is 0 when there is none to use.
-   A larger record than this version's (INVALID_LENGTH, as after going back a version) is another
-   version's, not a failed read: defaults are used and it is written over, or nothing would be saved
-   on that board again. */
+/* True unless the record is there and could not be read; *size is 0 when there is none. */
 static bool record_read(const char *name, void *out, size_t *size)
 {
     const esp_err_t err = s_nvs_ok ? nvs_get_blob(s_nvs, name, out, size) : ESP_ERR_NVS_NOT_FOUND;
     if (err == ESP_OK) return true;
     *size = 0;
+    /* none, or a longer one from another version: the defaults, and it may be written over */
     if (err == ESP_ERR_NVS_NOT_FOUND || err == ESP_ERR_NVS_INVALID_LENGTH) return true;
     ESP_LOGW(TAG, "A saved setting did not read (%s): it is left as it is", esp_err_to_name(err));
     return false;
@@ -408,10 +541,12 @@ static void kept_load(world_t *w)
 static bool kept_save(const kept_t *k)
 {
     if (!s_nvs_ok) return false;
+    const int64_t began = esp_timer_get_time();
     if (nvs_set_blob(s_nvs, "apps", k, sizeof *k) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) {
         ESP_LOGW(TAG, "Could not save the apps' settings");
         return false;
     }
+    save_took(began);
     s_kept = *k;
     return true;
 }
@@ -430,10 +565,12 @@ static void level_load(world_t *w)
 static bool level_save(const level_kept_t *k)
 {
     if (!s_nvs_ok) return false;
+    const int64_t began = esp_timer_get_time();
     if (nvs_set_blob(s_nvs, "level", k, sizeof *k) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) {
         ESP_LOGW(TAG, "Could not save the level");
         return false;
     }
+    save_took(began);
     s_level = *k;
     return true;
 }
@@ -460,8 +597,10 @@ static bool ink_load(world_t *w)
 static bool ink_save(const uint8_t *packed, size_t size)
 {
     if (!s_nvs_ok) return false;
+    const int64_t began = esp_timer_get_time();
     esp_err_t err = nvs_set_blob(s_nvs, "ink", packed, size);
     if (err == ESP_OK) err = nvs_commit(s_nvs);
+    if (err == ESP_OK) save_took(began);
     if (err != ESP_OK) ESP_LOGW(TAG, "Could not save the drawing: %s", esp_err_to_name(err));
     return err == ESP_OK;
 }
@@ -492,6 +631,8 @@ static lv_display_t *screen_and_touch_start(void)
     };
     cfg.lv_adapter_cfg.task_stack_size = SCREEN_TASK_STACK;
     cfg.lv_adapter_cfg.task_core_id = 1;        /* core 0 is the network's */
+    /* it sleeps until its next timer is due (the frame's: 16 ms lit), not for 15 ms at most */
+    cfg.lv_adapter_cfg.task_max_delay_ms = 500;
     if (esp_lv_adapter_init(&cfg.lv_adapter_cfg) != ESP_OK) return NULL;
 
     const bsp_display_config_t hw = { .max_transfer_sz = BSP_LCD_H_RES * BSP_LCD_V_RES * BSP_LCD_BITS_PER_PIXEL / 8 };
@@ -526,17 +667,96 @@ static lv_display_t *screen_and_touch_start(void)
     bsp_display_brightness_set(POWER_BRIGHT);
 #endif
 
+    started("screen");
     esp_lcd_touch_handle_t touch = NULL;
     esp_err_t err = bsp_touch_new(&cfg, &touch);
     if (err == ESP_OK && touch) {
-        const esp_lv_adapter_touch_config_t touch_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, touch);
-        if (!esp_lv_adapter_register_touch(&touch_cfg)) ESP_LOGE(TAG, "Touch could not be added");
+        if (!touch_start(disp, touch)) ESP_LOGE(TAG, "Touch could not be added");
     } else {
         ESP_LOGE(TAG, "Touch chip did not start (%s): the screen runs without it", esp_err_to_name(err));
     }
 
     if (esp_lv_adapter_start() != ESP_OK) return NULL;
     return disp;
+}
+
+/* ------------------------------------------------------------ the world, handed over */
+
+/*
+ * The world belongs to the drawing task. The main task does not take the screen's lock for it: that
+ * task holds the lock for most of a frame and takes it back within a millisecond, so the main task
+ * could wait a long time for its turn. It asks instead, and the drawing task, between two frames,
+ * takes in what is new and fills in the rest.
+ */
+typedef struct {
+    world_t *world;
+    screen_t *screen;
+    ink_keep_t *ink;
+    bool ink_can_keep;
+    /* given by the main task */
+    netview_t net;
+    outside_t outside;
+    const linkview_t *linked;       /* NULL: nothing to take in */
+    bool report;                    /* the frame counts are wanted, and start again */
+    /* given back */
+    unsigned asked, link_asked, front;
+    uint8_t color;
+    uint32_t best;
+    bool round_over, ink_fits;
+    bool lively, dark;              /* a write to flash would have shown; the screen is dimmed or off */
+    kept_t kept;
+    level_kept_t level;
+    view_t view;
+    const char *screen_state;
+    uint32_t frames, updates, worst;
+    bool slow;                      /* hand_over's own: the timers are at the dark pace */
+} handover_t;
+
+#define HAND_OVER_MS 10
+
+static atomic_bool s_wanted;
+static SemaphoreHandle_t s_handed;
+
+static void hand_over(lv_timer_t *timer)
+{
+    handover_t *h = lv_timer_get_user_data(timer);
+    if (!atomic_load(&s_wanted)) return;
+    world_t *w = h->world;
+    world_set_net(w, &h->net);
+    world_set_outside(w, &h->outside);
+    h->asked = world_take_net_request(w);
+    if (h->linked) world_set_link(w, h->linked);
+    h->front = 0;
+    h->link_asked = world_take_link_request(w, &h->front);
+    /* the device's own colour is kept, not that of the Brick being shown */
+    h->color = (uint8_t)w->own_color;
+    h->best = (uint32_t)w->game.best;
+    h->round_over = !w->game.run;
+    world_keep(w, &h->kept);
+    world_keep_level(w, &h->level);
+    /* the drawing is saved on leaving it: the page as it was left, packed while nothing can change it */
+    h->ink_fits = !h->ink_can_keep || ink_take(h->ink, &w->app.ink, INK_SAVED_MAX);
+    h->lively = screen_take_lively(h->screen);
+    h->dark = h->screen->power.state != POWER_AWAKE;
+    atomic_store(&s_put_off, h->screen->put_off);
+    /* with the screen off, the screen library's own timers run at the frame's pace, together */
+    const bool black = h->screen->power.state == POWER_ASLEEP;
+    if (black != h->slow) {
+        h->slow = black;
+        lv_indev_t *touch = touch_indev();
+        lv_timer_set_period(timer, black ? SCREEN_ASLEEP_FRAME_MS : HAND_OVER_MS);
+        if (touch) lv_timer_set_period(lv_indev_get_read_timer(touch), black ? SCREEN_ASLEEP_FRAME_MS : LV_DEF_REFR_PERIOD);
+        if (black) {
+            lv_timer_reset(timer);
+            lv_timer_reset(h->screen->timer);
+            if (touch) lv_timer_reset(lv_indev_get_read_timer(touch));
+        }
+    }
+    h->view = w->view;
+    h->screen_state = power_name(&h->screen->power);
+    if (h->report) screen_take_stats(h->screen, &h->frames, &h->updates, &h->worst);
+    atomic_store(&s_wanted, false);
+    xSemaphoreGive(s_handed);
 }
 
 /* ------------------------------------------------------------ start */
@@ -547,7 +767,11 @@ void app_main(void)
     static render_t render;
     static screen_t screen;
 
+    memwatch_init();
+    started("first");
+    watch_memory();
     settings_load();
+    started("settings");
 
     const size_t size = SCREEN_PX * SCREEN_PX * sizeof(uint16_t);
     uint16_t *bg = heap_caps_aligned_alloc(64, size, MALLOC_CAP_SPIRAM);   /* the still picture */
@@ -560,12 +784,14 @@ void app_main(void)
         ESP_LOGE(TAG, "Screen did not start");
         return;
     }
+    started("touch");
 
     songfiles_start();      /* before the saved track is restored */
-    world_init(&world, (scene_t)s_saved_scene, s_saved_color, esp_random());
+    world_init(&world, s_saved_color, esp_random());
     world.game.best = (int)s_saved_best;
     linkview_t *const linked = heap_caps_calloc(1, sizeof *linked, MALLOC_CAP_SPIRAM);   /* copied each frame */
     link_net_start();
+    started("linking");
     if (linked && link_net_view(linked)) world_set_link(&world, linked);     /* the Brick in front, from the start */
     kept_load(&world);
     level_load(&world);
@@ -579,10 +805,14 @@ void app_main(void)
     const bool ink_read = ink && ink_load(&world);
     const bool ink_can_keep = ink_read && ink_left && ink_keep.held && ink_keep.spare;
     if (ink_can_keep) world_set_ink_copy(&world, ink_left);
-    else if (ink) ESP_LOGW(TAG, "Drawings will not be saved until a restart: low memory, or the saved one did not load");
-    render_init(&render, NULL, bg, load_scene);    /* no whole picture is kept: strips are painted */
+    if (ink && !ink_read)
+        ESP_LOGW(TAG, "Drawings will not be saved until a restart: the saved one did not load");
+    render_init(&render, NULL, bg);    /* no whole picture is kept: strips are painted */
+    render.home = heap_caps_aligned_alloc(64, size, MALLOC_CAP_SPIRAM);   /* home's, kept; without it, made each time */
+    render.spare = heap_caps_aligned_alloc(64, size, MALLOC_CAP_SPIRAM);  /* where the next one is made, unseen */
     button_start();
     battery_start();
+    note_start();       /* before anything notes what it is doing */
     battery_look();
 
     /* The screen task may still be drawing LVGL's one black screen, which in two-line pieces can
@@ -590,33 +820,48 @@ void app_main(void)
     bsp_display_lock((uint32_t)-1);
     static const screen_board_t board = { .input = read_inputs, .brightness = set_light, .panel = panel_command,
                                           .note = say, .micros = esp_timer_get_time,
-                                          .strip = strip_take, .send = strip_send };
-    if (!strips_start(disp)) {
+                                          .strip = strip_take, .send = strip_send, .saves = take_saves,
+                                          .te = te_read, .wait_until = wait_until,
+                                          .talk = talk_board_ask };
+    te_start_listening();
+    s_handed = xSemaphoreCreateBinary();
+    if (!s_handed || !strips_start(disp)) {
         ESP_LOGE(TAG, "Screen did not start");
         bsp_display_unlock();
         return;
     }
     screen_start(&screen, lv_screen_active(), &world, &render, &board);
+    static handover_t hand;
+    ink_keep.taken = world.app.ink.edits;
+    hand = (handover_t){ .world = &world, .screen = &screen, .ink = &ink_keep, .ink_can_keep = ink_can_keep };
+    lv_timer_create(hand_over, HAND_OVER_MS, &hand);
 #if BRICK_MEASURE
     measure_start(&screen, s_panel);
 #endif
     bsp_display_unlock();
+    started("picture");
     audio_start();      /* after the screen: they share the control wires, and the volume is restored by now */
+    sleeper_start();    /* after the pins are set up */
 
     if (xTaskCreate(motion_task, "motion", 4096, NULL, 5, NULL) != pdPASS)
         ESP_LOGE(TAG, "Motion task did not start: no tilt or shake");
     net_start();
+    started("net task");
+    talk_board_start();
+    started("voice");
 
     /* This task now only saves changes and reports how things are running. */
     int64_t reported = esp_timer_get_time();
-    uint8_t want_scene = (uint8_t)world.scene, want_color = (uint8_t)world.own_color;
-    int64_t changed = reported;
-    int64_t best_retry_at = 0;
+    int64_t battery_at = reported, lively_at = reported, best_retry_at = 0;
+    /* told again once a reader has had time to attach, and now and then after */
+    int64_t restarts_at = reported + 30 * 1000000;
+    int64_t looked_at = reported;
+    bool cable_was = false;
+    /* each setting as it was at the last look, and when it may be written: see keep.h */
+    uint8_t want_color = (uint8_t)world.own_color;
     kept_t want_rest = s_kept;
-    int64_t kept_changed = reported, kept_retry_at = 0, battery_at = reported;
     level_kept_t want_level = s_level;
-    int64_t level_changed = reported, level_retry_at = 0;
-    ink_keep.taken = world.app.ink.edits;
+    keep_t color_keep = {0}, rest_keep = {0}, level_keep = {0};
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         const int64_t now = esp_timer_get_time();
@@ -627,72 +872,74 @@ void app_main(void)
         }
 #endif
 
-        netview_t net;
-        net_status(&net);
-        if (bsp_display_lock(100) != ESP_OK) continue;
-        world_set_net(&world, &net);
-        const unsigned asked = world_take_net_request(&world);
-        if (linked && link_net_view(linked)) world_set_link(&world, linked);
-        unsigned front = 0;
-        const unsigned link_asked = world_take_link_request(&world, &front);
-        /* the device's own colour is kept, not that of the Brick being shown */
-        const uint8_t scene = (uint8_t)world.scene, color = (uint8_t)world.own_color;
-        const uint32_t best = (uint32_t)world.game.best;
-        const bool round_over = !world.game.run;
-        uint32_t frames = 0, updates = 0, worst = 0;
-        const bool report = now - reported >= 5000000;
-        const char *screen_state = power_name(&screen.power);
-        if (report) screen_take_stats(&screen, &frames, &updates, &worst);
-        kept_t kept;
-        world_keep(&world, &kept);
-        level_kept_t level;
-        world_keep_level(&world, &level);
-        /* the drawing is saved on leaving it: the page as it was left, packed while nothing can change it */
-        const bool ink_fits = !ink_can_keep || ink_take(&ink_keep, &world.app.ink, INK_SAVED_MAX);
-        bsp_display_unlock();
-        net_request(asked);
-        link_net_request(link_asked, front);
-        /* nothing is sent while the screen sleeps */
-        link_net_online(!s_asleep && net.link == LINK_ON && net.time_known);
+        net_status(&hand.net);
+        net_outside(&hand.outside);
+        hand.linked = linked && link_net_view(linked) ? linked : NULL;
+        hand.report = now - reported >= 5000000;
+        atomic_store(&s_wanted, true);
+        xSemaphoreTake(s_handed, portMAX_DELAY);
+        net_request(hand.asked);
+        link_net_request(hand.link_asked, hand.front);
+        /* Nothing is sent while the screen sleeps, unless a turn is waiting for its answer: then Wi-Fi
+           and the link stay until it has come. The power button ends the turn. */
+        const bool open = talk_board_open();
+        net_sleep(s_asleep && !open);
+        link_net_online((!s_asleep || open) && hand.net.link == LINK_ON && hand.net.time_known);
+        if (hand.lively) lively_at = now;
+        boot_log_now(s_charge.percent, s_charge.flags & CHARGE_CABLE, music_playing(), hand.dark);
+        const bool cable = s_charge.flags & CHARGE_CABLE;
+        const nap_in_t nap = { .song = music_playing(), .sound = sound_busy(), .talk = open };
+        sleeper_look(nap, s_put_off);
+        const drain_in_t drain = {
+            .gap_ms = (uint32_t)((now - looked_at) / 1000),
+            .slept_ms = sleeper_take_slept(),
+            .lit = !s_asleep,
+            .cable = cable,
+            .percent = s_charge.known ? s_charge.percent : -1,
+            .at = (uint32_t)(hand.net.time_known ? time(NULL) : now / 1000000),
+            .time_known = hand.net.time_known,
+        };
+        looked_at = now;
+        boot_log_battery(&drain);
+        /* said once a computer plugged in has had time to find the port */
+        if (cable && !cable_was && restarts_at - now > 10 * 1000000) restarts_at = now + 10 * 1000000;
+        cable_was = cable;
+        if (now >= restarts_at) {
+            boot_log_say();
+            restarts_at = now + 600 * (int64_t)1000000;
+        }
 
-        if (!ink_fits) ESP_LOGW(TAG, "The drawing is too busy to keep: the one saved before stays");
+        if (!hand.ink_fits) ESP_LOGW(TAG, "The drawing is too busy to keep: the one saved before stays");
         if (ink_write_due(&ink_keep, now)) ink_wrote(&ink_keep, ink_save(ink_keep.held, ink_keep.len), now);
-        if (now - battery_at >= 2000000) {
+        /* off the cable in the dark, once a second: this is how a cable put in is noticed */
+        if (now - battery_at >= (s_asleep ? 1000000 : 2000000)) {
             battery_look();
             battery_at = now;
         }
 
-        /* saved once it has stayed put for a moment */
-        if (memcmp(&kept, &want_rest, sizeof kept)) {
-            want_rest = kept;
-            kept_changed = now;
-        }
-        if (!s_kept_held && memcmp(&kept, &s_kept, sizeof kept) && now - kept_changed > 1500000 && now >= kept_retry_at
-            && !kept_save(&kept))
-            kept_retry_at = now + 10000000;
-        if (memcmp(&level, &want_level, sizeof level)) {
-            want_level = level;
-            level_changed = now;
-        }
-        if (!s_level_held && memcmp(&level, &s_level, sizeof level) && now - level_changed > 1500000 && now >= level_retry_at
-            && !level_save(&level))
-            level_retry_at = now + 10000000;
-
-        /* save once the choice has stayed put for a moment, to spare the flash */
-        if (scene != want_scene || color != want_color) {
-            want_scene = scene;
-            want_color = color;
-            changed = now;
-        } else if ((scene != s_saved_scene || color != s_saved_color) && now - changed > 1500000) {
-            settings_save(scene, color);
-            changed = now;
-        }
+        /* settings: written when it does not show, and before long whatever is going on */
+        const bool rest_changed = memcmp(&hand.kept, &want_rest, sizeof want_rest) != 0;
+        want_rest = hand.kept;
+        if (keep_due(&rest_keep, rest_changed, !s_kept_held && memcmp(&hand.kept, &s_kept, sizeof s_kept) != 0, now, lively_at, hand.dark))
+            keep_wrote(&rest_keep, kept_save(&hand.kept), now);
+        const bool level_changed = memcmp(&hand.level, &want_level, sizeof want_level) != 0;
+        want_level = hand.level;
+        /* a new best time is a score, saved as scores are: once it has stayed put */
+        const bool scored = hand.level.best_ms != s_level.best_ms;
+        if (keep_due(&level_keep, level_changed, !s_level_held && memcmp(&hand.level, &s_level, sizeof s_level) != 0, now,
+                     scored ? 0 : lively_at, hand.dark))
+            keep_wrote(&level_keep, level_save(&hand.level), now);
+        const bool color_changed = hand.color != want_color;
+        want_color = hand.color;
+        if (keep_due(&color_keep, color_changed, hand.color != s_saved_color, now,
+                     lively_at, hand.dark))
+            keep_wrote(&color_keep, settings_save(hand.color), now);
 
         /* a failed save is tried again, but not on every pass */
-        if (round_over && best > s_saved_best && now >= best_retry_at && !best_save(best))
+        if (hand.round_over && hand.best > s_saved_best && now >= best_retry_at && !best_save(hand.best))
             best_retry_at = now + 10000000;
 
-        if (report) {
+        if (hand.report) {
             const float seconds = (float)(now - reported) / 1e6f;
             uint32_t decoded = 0, each_us = 0;
             songfiles_stats(&decoded, &each_us);
@@ -707,9 +954,10 @@ void app_main(void)
             net_words(wifi, sizeof wifi);
             ESP_LOGI(TAG, "%s on %s, %s, fps %.1f (drawn %.1f), worst frame %u ms, internal free %u, lowest %u, PSRAM free %u, "
                           "draw stack spare %u, sound %s, its stack spare %u",
-                     screen_state, world_view_name(world.view), wifi, (double)((float)frames / seconds), (double)((float)updates / seconds), (unsigned)worst,
+                     hand.screen_state, world_view_name(hand.view), wifi, (double)((float)hand.frames / seconds),
+                     (double)((float)hand.updates / seconds), (unsigned)hand.worst,
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)memwatch_lowest(),
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)s_stack_spare,
                      audio_ready() ? "ready" : "off", audio_stack_spare());
             reported = now;

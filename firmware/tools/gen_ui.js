@@ -83,7 +83,10 @@ const icons = ['balance', 'draw', 'music', 'calc', 'focus', 'spinner', 'flappy',
     + fonts.map(([n]) => `    {UI_G_${n}, UI_A_${n}, UI_MAP_${n}},`).join('\n') + '\n};\n\n';
 
   // Sprites: colour and how solid, per pixel
-  const sprites = await page.evaluate(icons => {
+  // The mock's shapes are not all in the middle of their circles: moved here, in the mock's units
+  // (1.2 pixels of a sprite). Music is judged by the circle that just holds it, the rest by their box.
+  const nudge = { music: [-2.5, 2.083], draw: [0, .833], calc: [-.833, -1.25], focus: [0, -1.25] };
+  const sprites = await page.evaluate(([icons, nudge]) => {
     const make = (size, paint) => {
       const c = document.createElement('canvas'); c.width = c.height = size;
       const k = c.getContext('2d', { willReadFrequently: true });
@@ -101,7 +104,7 @@ const icons = ['balance', 'draw', 'music', 'calc', 'focus', 'spinner', 'flappy',
     const out = icons.map(id => [`ICON_${id.toUpperCase()}`, make(90, k => {
       k.translate(45, 45); k.scale(1.2, 1.2);
       __art.disc(0, 0, 37, __art.IC[id][0]);
-      if (id !== 'flappy') __art.IC[id][1](0, 0);       // the flappy icon's Brick is drawn live, in its colour
+      if (id !== 'flappy') __art.IC[id][1](...(nudge[id] || [0, 0]));   // flappy's Brick is drawn live, in its colour
     })]);
     out.push(['BALL', make(58, k => {
       const g = k.createRadialGradient(19, 17, 2, 29, 29, 30);
@@ -114,7 +117,7 @@ const icons = ['balance', 'draw', 'music', 'calc', 'focus', 'spinner', 'flappy',
       k.beginPath(); k.arc(28, 28, 27, 0, Math.PI * 2); k.fillStyle = g; k.fill();
     })]);
     return out;
-  }, icons);
+  }, [icons, nudge]);
   const rgb565 = (r, g, b) => (Math.round(r * 31 / 255) << 11) | (Math.round(g * 63 / 255) << 5) | Math.round(b * 31 / 255);
   for (const [name, s] of sprites) {
     const rgb = [], a = [];

@@ -1,6 +1,6 @@
 // Makes the art the firmware uses straight from the approved mock, so the two cannot drift.
 // Usage: node tools/gen_assets.js <mock index.html>   (needs Playwright + Chromium)
-// Writes main/core/brick_art.h, main/core/brick_text.h and main/assets/scene_{sunset,night,rain}.bin (466x466 RGB565, little endian).
+// Writes main/core/brick_art.h and main/core/brick_text.h. The background is painted on the device (core/living.c).
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
@@ -8,8 +8,22 @@ const { chromium } = require('playwright');
 const mock = process.argv[2];
 if (!mock) { console.error('usage: node tools/gen_assets.js <mock index.html>'); process.exit(2); }
 const root = path.join(__dirname, '..');
-const html = fs.readFileSync(mock, 'utf8')
+// Kuwait Towers has three: the main one with two globes, one with one, and a plain needle. The
+// mock drew two, so its tower and its sunset's two calls are put right here.
+const TOWER = 'function tower(x,y,s,c,ball,globes,w=5){g.fillStyle=c;g.beginPath();g.moveTo(x-w*s,y);g.lineTo(x-1.2*s,y-150*s);'
+  + 'g.lineTo(x,y-186*s);g.lineTo(x+1.2*s,y-150*s);g.lineTo(x+w*s,y);g.fill();if(!globes)return;disc(x,y-82*s,20*s,ball);'
+  + 'g.beginPath();g.arc(x,y-82*s,20*s,.1,Math.PI-.1);g.fillStyle=c;g.globalAlpha=.45;g.fill();g.globalAlpha=1;'
+  + 'if(globes>1)disc(x,y-128*s,11*s,ball)}';
+const TOWERS = "tower(100,290,1.05,'#2a1744','#4b86a8',2);tower(58,290,.82,'#2a1744','#4b86a8',1);"
+  + "tower(134,290,.63,'#2a1744','#4b86a8',0,3.6);";
+const swap = (text, from, to) => {
+  if (!from.test(text)) throw new Error(`not found in the mock: ${from}`);
+  return text.replace(from, () => to);
+};
+let html = fs.readFileSync(mock, 'utf8')
   .replace('window.__t={', 'window.__art={MAP,PAL,EYE,SC,setG(c){g=c}};window.__t={');
+html = swap(html, /function tower\(.*/, TOWER);
+html = swap(html, /tower\(112,290,[^;]*;tower\(66,290,[^;]*;/, TOWERS);
 
 (async () => {
   const browser = await chromium.launch();
@@ -85,22 +99,5 @@ const html = fs.readFileSync(mock, 'utf8')
     + faces.map(f => `    {${art.EYE[f][0].length}, ${art.EYE[f].length}, {${art.EYE[f].map(r => `"${r}"`).join(', ')}}},`).join('\n') + '\n};\n';
   fs.writeFileSync(path.join(root, 'main/core/brick_art.h'), h);
 
-  for (const scene of ['Sunset', 'Night', 'Rain']) {
-    const rgba = await page.evaluate(name => {
-      const c = document.createElement('canvas'); c.width = c.height = 466;
-      const k = c.getContext('2d', { willReadFrequently: true });
-      __art.setG(k); __art.SC[name]();
-      return Array.from(k.getImageData(0, 0, 466, 466).data);
-    }, scene);
-    // Ordered dither: a 16-bit screen shows bands in smooth skies without it.
-    const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-    const out = Buffer.alloc(466 * 466 * 2);
-    for (let y = 0; y < 466; y++) for (let x = 0; x < 466; x++) {
-      const i = (y * 466 + x) * 4, t = (bayer[(y & 3) * 4 + (x & 3)] + 0.5) / 16;
-      const q = (v, max) => Math.min(max, Math.floor(v * max / 255 + t));
-      out.writeUInt16LE(q(rgba[i], 31) << 11 | q(rgba[i + 1], 63) << 5 | q(rgba[i + 2], 31), (y * 466 + x) * 2);
-    }
-    fs.writeFileSync(path.join(root, `main/assets/scene_${scene.toLowerCase()}.bin`), out);
-  }
   await browser.close();
 })();

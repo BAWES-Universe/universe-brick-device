@@ -13,12 +13,16 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "esp_attr.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_private/esp_clk.h"
 #include "esp_netif_sntp.h"
 #include "esp_random.h"
 #include "esp_sntp.h"
@@ -32,14 +36,20 @@
 #include "lwip/inet.h"
 #include "nvs.h"
 
+#include "carry.h"
+#include "boot_log.h"
+#include "city.h"
 #include "clock.h"
 #include "portal.h"
 #include "setup.h"
 #include "setup_page.h"
+#include "weather_net.h"
+#include "memwatch.h"
 
 #define TASK_STACK 5120
 #define TASK_PRIORITY 3             /* below the screen */
 #define TICK_MS 50
+#define TICK_ASLEEP_MS 200      /* the radio is off: waking it may wait this long */
 #define TIME_SERVER "pool.ntp.org"
 #define TIME_SERVER_2 "time.google.com"
 #define TIME_SECOND_MS 5000         /* no answer by then: ask the second one */
@@ -58,6 +68,7 @@ typedef enum {
 typedef struct {
     uint8_t type;
     int16_t value;
+    uint32_t of;            /* MSG_LOST: a sum of the name of the network it is about, 0: not said */
 } msg_t;
 
 static QueueHandle_t s_queue;
@@ -66,9 +77,13 @@ static SemaphoreHandle_t s_lock;    /* guards everything the screen and the web 
 /* under s_lock */
 static setup_t s_setup;
 static netview_t s_view;
-static portal_net_t s_nets[PORTAL_NETWORKS];
+static portal_net_t *s_nets;       /* PORTAL_NETWORKS of them, in the slow memory: only setup reads them */
 static int s_nets_n = -1;           /* -1: not looked yet */
+static int8_t s_kept;               /* the tried network: 1 saved, -1 it could not be, 0 not yet */
 static int s_rssi;
+static outside_t s_outside;
+static int s_saved_city;            /* the chosen city, kept beside the network */
+static char s_saved_zone[sizeof((wifi_creds_t *)0)->zone];
 
 /* only the net task */
 static wifi_creds_t s_saved;        /* ssid empty: none */
@@ -80,12 +95,16 @@ static bool s_named, s_second;      /* the time server's name resolves here; ask
 static int64_t s_asked_at;
 static int64_t s_retry_at, s_got_ip_at, s_lost_at, s_listed_at;
 static bool s_unsaved;              /* the last save or erase did not take: tried again */
+static bool s_rejoin_owed;          /* the remembered network was to be tried during a look round */
 static int64_t s_store_at;
 static bool s_on_saved;             /* the network last joined is the remembered one */
+static bool s_joining_trial;        /* the network last joined is the one the phone sent */
+static uint32_t s_join_of;          /* the sum of its name */
 static atomic_bool s_want_asleep;   /* the screen's word; a flag, so that it cannot be lost */
 static int s_dns = -1;
 static esp_netif_t *s_ap_netif;
 static atomic_bool s_scanning;
+static RTC_NOINIT_ATTR carry_t s_carry;     /* the time and the weather, for after a restart */
 
 static void say(const char *words)
 {
@@ -101,13 +120,32 @@ static void say_number(const char *words, int number)
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
-static bool post(msg_type_t type, int value)
+static bool post_of(msg_type_t type, int value, uint32_t of)
 {
-    const msg_t m = { .type = (uint8_t)type, .value = (int16_t)value };
+    const msg_t m = { .type = (uint8_t)type, .value = (int16_t)value, .of = of };
     return s_queue && xQueueSend(s_queue, &m, pdMS_TO_TICKS(100)) == pdTRUE;
 }
 
+static bool post(msg_type_t type, int value) { return post_of(type, value, 0); }
+
+/* A network's name as a number, to tell news of one from news of another. 0 only for no name. */
+static uint32_t name_sum(const uint8_t *name, size_t len)
+{
+    if (!len) return 0;
+    uint32_t sum = 2166136261u;
+    for (size_t i = 0; i < len; i++) sum = (sum ^ name[i]) * 16777619u;
+    return sum ? sum : 1;
+}
+
 /* -------------------------------------------------------------- what is remembered */
+
+/* Which network and zone the kept city was chosen with. A version before this one, put back for a
+   while, saves those two and leaves the city: it must not pass for the new network's. */
+static uint32_t city_for(const wifi_creds_t *c)
+{
+    return name_sum((const uint8_t *)c->ssid, strlen(c->ssid)) * 31u
+           + name_sum((const uint8_t *)c->zone, strlen(c->zone));
+}
 
 static void saved_load(void)
 {
@@ -122,7 +160,17 @@ static void saved_load(void)
     if (s_no_pass) s_saved.pass[0] = 0;
     if (nvs_get_str(h, "zone", s_saved.zone, &c) != ESP_OK) s_saved.zone[0] = 0;
     if (nvs_get_i16(h, "off", &s_saved.offset_min) != ESP_OK) s_saved.offset_min = 0;
+    if (nvs_get_u16(h, "city", &s_saved.city) != ESP_OK) s_saved.city = 0;
+    uint32_t chosen_for;    /* not there: a city saved before this was noted, taken as it is */
+    const esp_err_t noted = nvs_get_u32(h, "cityfor", &chosen_for);
+    if (noted == ESP_OK && chosen_for != city_for(&s_saved)) s_saved.city = 0;
     nvs_close(h);
+    /* Such a city is noted now, so that a network changed later by an older version drops it too. */
+    if (noted == ESP_ERR_NVS_NOT_FOUND && s_saved.city && s_saved.ssid[0]
+        && nvs_open(NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_set_u32(h, "cityfor", city_for(&s_saved)) == ESP_OK) nvs_commit(h);
+        nvs_close(h);
+    }
     s_rule = clock_rule_for(s_saved.zone, s_saved.offset_min);
 }
 
@@ -137,6 +185,8 @@ static void saved_store(void)
             if (err == ESP_OK) err = nvs_set_str(h, "pass", s_saved.pass);
             if (err == ESP_OK) err = nvs_set_str(h, "zone", s_saved.zone);
             if (err == ESP_OK) err = nvs_set_i16(h, "off", s_saved.offset_min);
+            if (err == ESP_OK) err = nvs_set_u16(h, "city", s_saved.city);
+            if (err == ESP_OK) err = nvs_set_u32(h, "cityfor", city_for(&s_saved));
         } else {
             err = nvs_erase_all(h);     /* this namespace only */
             /* if that fails, at least leave no network to go back to after a restart */
@@ -169,7 +219,11 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     case WIFI_EVENT_AP_STADISCONNECTED: post(MSG_PHONE_LEFT, 0); break;
     case WIFI_EVENT_SCAN_DONE: post(MSG_SCANNED, 0); break;
     case WIFI_EVENT_STA_CONNECTED: post(MSG_JOINED_AP, 0); break;
-    case WIFI_EVENT_STA_DISCONNECTED: post(MSG_LOST, ((const wifi_event_sta_disconnected_t *)data)->reason); break;
+    case WIFI_EVENT_STA_DISCONNECTED: {
+        const wifi_event_sta_disconnected_t *gone = data;
+        post_of(MSG_LOST, gone->reason, name_sum(gone->ssid, gone->ssid_len < 32 ? gone->ssid_len : 32));
+        break;
+    }
     default: break;
     }
 }
@@ -222,6 +276,8 @@ static bool radio_init(void)
         return false;
     }
     s_inited = true;
+    say_number("wifi set up, internal free", (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    say_number("wifi set up, lowest internal free", (int)memwatch_lowest());
     return true;
 }
 
@@ -237,6 +293,8 @@ static bool radio_on(void)
     }
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     s_started = true;
+    say_number("wifi on, internal free", (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    say_number("wifi on, lowest internal free", (int)memwatch_lowest());
     return true;
 }
 
@@ -247,7 +305,7 @@ static void radio_off(void)
     s_started = s_sta_up = s_has_ip = s_synced_now = s_named = false;
 }
 
-static void join(const wifi_creds_t *c)
+static bool join(const wifi_creds_t *c)
 {
     wifi_config_t cfg = { 0 };
     memcpy(cfg.sta.ssid, c->ssid, strnlen(c->ssid, sizeof cfg.sta.ssid));
@@ -259,15 +317,26 @@ static void join(const wifi_creds_t *c)
     cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     s_on_saved = !s_no_pass && !strcmp(c->ssid, s_saved.ssid) && !strcmp(c->pass, s_saved.pass);
+    s_joining_trial = c != &s_saved;
+    s_join_of = name_sum(cfg.sta.ssid, strnlen((const char *)cfg.sta.ssid, sizeof cfg.sta.ssid));
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
     if (err == ESP_OK) err = esp_wifi_connect();
     memset(&cfg, 0, sizeof cfg);
     if (err != ESP_OK) say_number("could not try to join, error", err);
+    return err == ESP_OK;
+}
+
+/* the next try at the remembered network, after a pause that grows */
+static void plan_rejoin(void)
+{
+    const uint32_t pause = net_pause_ms(s_attempt);
+    if (s_attempt < 30) s_attempt++;
+    s_retry_at = now_ms() + pause;
 }
 
 static void leave(void)
 {
-    s_sta_up = s_has_ip = s_synced_now = s_named = false;
+    s_sta_up = s_has_ip = s_synced_now = s_named = s_joining_trial = false;
     esp_wifi_disconnect();
 }
 
@@ -276,7 +345,9 @@ static void rejoin_saved(void)
 {
     s_retry_at = 0;
     if (!s_saved.ssid[0] || s_no_pass || s_asleep || s_ap || s_sta_up || !radio_on()) return;
-    join(&s_saved);
+    /* A try that does not start, an earlier one still going on for one, ends with no event of its
+       own to plan the next. */
+    if (!join(&s_saved)) plan_rejoin();
 }
 
 /* The last network's answer for the time server must not count for this one. */
@@ -346,8 +417,8 @@ static void scanned(void)
     }
     const int kept = list ? portal_sort(list, n) : 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (kept) memcpy(s_nets, list, (size_t)kept * sizeof *list);
-    s_nets_n = kept;
+    if (kept && s_nets) memcpy(s_nets, list, (size_t)kept * sizeof *list);
+    s_nets_n = s_nets ? kept : 0;
     xSemaphoreGive(s_lock);
     free(found);
     free(list);
@@ -377,14 +448,18 @@ static void dns_close(void)
 
 static void dns_serve(void)
 {
-    static uint8_t q[512], a[512 + 16];
+    enum { ASKED = 512, ANSWER = 512 + 16 };
+    static uint8_t *q;              /* the question and, after it, the answer: in the slow memory */
+    if (s_dns >= 0 && !q) q = heap_caps_malloc(ASKED + ANSWER, MALLOC_CAP_SPIRAM);
+    if (!q) return;
+    uint8_t *const a = q + ASKED;
     const uint32_t ip = inet_addr(PORTAL_IP);
     for (int i = 0; s_dns >= 0 && i < 8; i++) {
         struct sockaddr_in from;
         socklen_t len = sizeof from;
-        const int n = recvfrom(s_dns, q, sizeof q, 0, (struct sockaddr *)&from, &len);
+        const int n = recvfrom(s_dns, q, ASKED, 0, (struct sockaddr *)&from, &len);
         if (n <= 0) break;
-        const size_t out = portal_dns(q, (size_t)n, a, sizeof a, (const uint8_t *)&ip);
+        const size_t out = portal_dns(q, (size_t)n, a, ANSWER, (const uint8_t *)&ip);
         if (out) sendto(s_dns, a, out, 0, (const struct sockaddr *)&from, len);
     }
 }
@@ -398,11 +473,13 @@ static void page_requested(bool page)
     xSemaphoreGive(s_lock);
 }
 
-static void page_status(int *stage, int *fail)
+static void page_status(int *stage, int *fail, int *saved, uint32_t *who)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *stage = s_setup.stage;
     *fail = s_setup.fail;
+    *saved = s_kept;
+    *who = s_setup.who;
     xSemaphoreGive(s_lock);
 }
 
@@ -418,6 +495,7 @@ static bool page_submit(const wifi_creds_t *creds)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const int act = setup_submit(&s_setup, creds);
+    if (act) s_kept = 0;
     xSemaphoreGive(s_lock);
     if (act) post(MSG_SUBMITTED, 0);
     return act != 0;
@@ -425,9 +503,18 @@ static bool page_submit(const wifi_creds_t *creds)
 
 static void page_scan(void) { post(MSG_SCAN, 0); }
 
+/* From memory, never from flash: the web server's stack is in the slow memory. */
+static int page_city(const char *zone)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const int chosen = strcmp(zone, s_saved_zone) ? 0 : s_saved_city;
+    xSemaphoreGive(s_lock);
+    return city_known(chosen) ? chosen : city_of_zone(zone);
+}
+
 static const setup_page_host_t PAGE_HOST = {
     .requested = page_requested, .status = page_status, .networks = page_networks,
-    .submit = page_submit, .scan = page_scan,
+    .submit = page_submit, .scan = page_scan, .city = page_city,
 };
 
 /* -------------------------------------------------------------- doing what setup says */
@@ -463,6 +550,25 @@ static bool own_network_up(void)
     return true;
 }
 
+static bool s_counting_memory;
+
+/* The internal memory left while setup is open, at its lowest, for the log: it is what runs short. */
+static void memory_watch(bool on)
+{
+    if (on == s_counting_memory) return;
+    const unsigned left = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (on) {
+        if (!memwatch_start()) return;
+        say_number("setup opening: internal memory free", (int)left);
+    } else {
+        say_number("setup closed: lowest internal memory while it was open", (int)memwatch_window());
+        memwatch_stop();
+        say_number("setup closed: internal memory free", (int)left);
+        say_number("setup closed: network task stack to spare", (int)uxTaskGetStackHighWaterMark(NULL));
+    }
+    s_counting_memory = on;
+}
+
 static void stop_setup_things(void)
 {
     setup_page_stop();
@@ -472,20 +578,39 @@ static void stop_setup_things(void)
     atomic_store(&s_scanning, false);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_nets_n = -1;
-    memset(s_nets, 0, sizeof s_nets);
+    if (s_nets) memset(s_nets, 0, PORTAL_NETWORKS * sizeof *s_nets);
     xSemaphoreGive(s_lock);
+    memory_watch(false);
+}
+
+/*
+ * The remembered network while setup is open: it stays the Brick's until a new one works. An
+ * earlier try still going on is dropped first, or this one would not start.
+ */
+static void try_saved(void)
+{
+    s_rejoin_owed = false;
+    if (!s_saved.ssid[0] || s_no_pass || s_asleep || s_sta_up) return;
+    if (atomic_load(&s_scanning)) {
+        s_rejoin_owed = true;       /* tried once the look round is over */
+        return;
+    }
+    leave();
+    join(&s_saved);
 }
 
 static void act(int what)
 {
     if (what & ACT_DROP) leave();
+    if (what & ACT_REJOIN) try_saved();
+    if (what & (ACT_CONNECT | ACT_STOP)) s_rejoin_owed = false;
     if (what & ACT_CONNECT) {
         wifi_creds_t c;
         xSemaphoreTake(s_lock, portMAX_DELAY);
         c = s_setup.trial;
         const int try_no = s_setup.tries;
         xSemaphoreGive(s_lock);
-        if (try_no <= 1 && s_sta_up) leave();   /* off the old one first */
+        if (try_no <= 1) leave();   /* off the old one first, joined or still trying */
         s_has_ip = s_synced_now = false;
         join(&c);
         memset(&c, 0, sizeof c);
@@ -501,6 +626,9 @@ static void act(int what)
         s_no_pass = false;
         s_rule = clock_rule_for(s_saved.zone, s_saved.offset_min);
         saved_store();
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_kept = s_unsaved ? -1 : 1;       /* the page says so only now that it is so */
+        xSemaphoreGive(s_lock);
         s_attempt = 0;
         s_on_saved = true;
         if (!s_unsaved) say("saved");
@@ -510,7 +638,7 @@ static void act(int what)
         if (!s_saved.ssid[0]) {
             radio_off();
         } else {
-            if (!s_on_saved) leave();   /* closed during a trial: off the tried network */
+            if (!s_on_saved || !s_sta_up) leave();   /* off a tried network, or a try still going on */
             if (!s_sta_up) rejoin_saved();
         }
     }
@@ -521,21 +649,32 @@ static void open_setup(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const bool open = setup_is_open(&s_setup);
     xSemaphoreGive(s_lock);
-    if (open || s_asleep || !radio_on()) return;
-    /* stop hunting for a network that is not there: the radio cannot look and hunt at once */
+    if (open || s_asleep) return;
+    boot_log_setup(SETUP_STARTING);     /* for the list of starts, should this be where one happens */
+    memory_watch(true);             /* before the radio: its first start is part of what setup takes */
+    if (!radio_on()) {
+        memory_watch(false);
+        return;
+    }
+    /* A try still going on stops for now, since the radio cannot look and hunt at once. One that is
+       joined stays, and the remembered network is tried again from setup's own clock (setup.c). */
     s_retry_at = 0;
-    if (!s_has_ip) leave();
+    if (!s_sta_up) leave();
     uint8_t random[12];
     esp_fill_random(random, sizeof random);     /* the radio is on, so this is true noise */
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const int what = setup_open(&s_setup, random);
     xSemaphoreGive(s_lock);
-    if (!(what & ACT_START)) return;
+    if (!(what & ACT_START)) {
+        memory_watch(false);
+        return;
+    }
     if (!own_network_up()) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         const int stop = setup_close(&s_setup);
         xSemaphoreGive(s_lock);
         act(stop);
+        memory_watch(false);
     }
 }
 
@@ -598,13 +737,26 @@ static void handle(const msg_t *m)
         return;
     }
     case MSG_PHONE_CAME:
-    case MSG_PHONE_LEFT:
+    case MSG_PHONE_LEFT: {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         setup_station(&s_setup, m->type == MSG_PHONE_CAME);
+        const bool waiting = s_setup.stage == SETUP_SHOW;
         xSemaphoreGive(s_lock);
         say(m->type == MSG_PHONE_CAME ? "a phone joined" : "a phone left");
+        /* the radio stays with the phone: it stops hunting */
+        if (m->type == MSG_PHONE_CAME && waiting && !s_sta_up) leave();
         return;
-    case MSG_SCANNED: scanned(); return;
+    }
+    case MSG_SCANNED: {
+        scanned();
+        /* not over a try the phone has sent since */
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        const bool between = s_setup.stage == SETUP_SHOW || s_setup.stage == SETUP_PAGE
+                             || s_setup.stage == SETUP_FAILED;
+        xSemaphoreGive(s_lock);
+        if (s_rejoin_owed && between) act(ACT_REJOIN);
+        return;
+    }
     case MSG_SCAN: {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         const bool idle = setup_is_open(&s_setup) && s_setup.stage != SETUP_TRYING && s_setup.stage != SETUP_CHECKING;
@@ -636,26 +788,24 @@ static void handle(const msg_t *m)
         s_attempt = 0;
         say("joined");
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        what = setup_got_address(&s_setup);
+        /* news of the remembered network must not pass for the one the phone has just sent */
+        what = s_joining_trial ? setup_got_address(&s_setup) : 0;
         xSemaphoreGive(s_lock);
         if (!what) ask_time();
         act(what);
         return;
     case MSG_LOST: {
         if (m->value == WIFI_REASON_ASSOC_LEAVE) return;      /* we left it ourselves */
+        if (m->of && s_join_of && m->of != s_join_of) return;       /* late news of an earlier try */
         s_sta_up = s_has_ip = s_synced_now = s_named = false;
         xSemaphoreTake(s_lock, portMAX_DELAY);
         const bool trial = s_setup.stage == SETUP_TRYING || s_setup.stage == SETUP_CHECKING;
-        what = setup_lost(&s_setup, m->value);
+        what = trial && !s_joining_trial ? 0 : setup_lost(&s_setup, m->value);
         const bool open = setup_is_open(&s_setup);
         xSemaphoreGive(s_lock);
         if (!trial) say_number("lost the network, radio reason", m->value);
         act(what);
-        if (!open && s_saved.ssid[0] && !s_asleep) {
-            const uint32_t pause = net_pause_ms(s_attempt);
-            if (s_attempt < 30) s_attempt++;
-            s_retry_at = now_ms() + pause;
-        }
+        if (!open && s_saved.ssid[0] && !s_asleep) plan_rejoin();
         return;
     }
     case MSG_TIME:
@@ -672,6 +822,27 @@ static void handle(const msg_t *m)
 }
 
 /* What the screen reads. */
+/*
+ * The setup screen's code, worked out here when the name or password is new (see netview_t). Two of
+ * them by turns, so a new one is never written over the one the screen may still be reading.
+ */
+static void with_code(netview_t *v)
+{
+    static uint8_t *room;           /* two codes and the space to work in, in the slow memory */
+    static char name[SETUP_NAME_ROOM], pass[SETUP_PASS_ROOM];
+    static const uint8_t *made;
+    static int turn;
+    if (strcmp(v->name, name) || strcmp(v->pass, pass)) {
+        memcpy(name, v->name, sizeof name);
+        memcpy(pass, v->pass, sizeof pass);
+        made = NULL;
+        if (!room) room = heap_caps_malloc(3 * NET_QR_BYTES, MALLOC_CAP_SPIRAM);
+        uint8_t *code = room ? room + (turn ^= 1) * NET_QR_BYTES : NULL;
+        if (code && net_code_make(name, pass, code, room + 2 * NET_QR_BYTES)) made = code;
+    }
+    v->qr = made;
+}
+
 static void publish(void)
 {
     const int64_t now = now_ms();
@@ -695,18 +866,48 @@ static void publish(void)
         clock_text(&s_rule, (int64_t)time(NULL), v.time, sizeof v.time);
     }
 
+    /* the place is known as soon as a network is saved, with its city and zone; the sun and the
+       weather need the time as well */
+    outside_t out = { .time_known = s_time_known, .place_known = v.saved };
+    const int city = city_known(s_saved.city) ? s_saved.city : city_of_zone(s_saved.zone);
+    if (s_time_known) {
+        out.utc = (int64_t)time(NULL);
+        out.offset_min = (int16_t)clock_offset_min(&s_rule, out.utc);
+        carry_note_time(&s_carry, out.utc, esp_clk_rtc_time());
+        weather_t sky;
+        int8_t temp;
+        int64_t made;
+        uint8_t kept;
+        if (weather_net_read(city, out.utc, &sky, &temp, &made)) {
+            carry_note_weather(&s_carry, city, made, (uint8_t)sky, temp);
+            out.weather_known = true, out.weather = (uint8_t)sky, out.temp = temp;
+        } else if (carry_weather(&s_carry, city, out.utc, &kept, &temp)) {
+            out.weather_known = true, out.weather = kept, out.temp = temp;     /* from before the restart */
+        }
+    }
+    if (s_time_known || out.place_known)
+        city_place(city, s_saved.zone, s_time_known ? out.offset_min : s_saved.offset_min, &out.place);
+
     static uint8_t said_stage;
     char line[80] = "";
+    /* the name and password first: the code is worked out with the lock free */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    memcpy(v.name, s_setup.name, sizeof v.name);
+    memcpy(v.pass, s_setup.pass, sizeof v.pass);
+    xSemaphoreGive(s_lock);
+    with_code(&v);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     v.stage = s_setup.stage;
     v.fail = s_setup.fail;
     v.phone = s_setup.stations > 0;
     v.show_address = setup_show_address(&s_setup);
     v.show_manual = setup_show_manual(&s_setup);
-    memcpy(v.name, s_setup.name, sizeof v.name);
-    memcpy(v.pass, s_setup.pass, sizeof v.pass);
     s_view = v;
+    s_outside = out;
+    s_saved_city = s_saved.city;
+    memcpy(s_saved_zone, s_saved.zone, sizeof s_saved_zone);
     s_rssi = rssi;
+    boot_log_setup(s_setup.stage);
     if (s_setup.stage != said_stage) {
         said_stage = s_setup.stage;
         setup_line(&s_setup, line, sizeof line);
@@ -733,15 +934,31 @@ static void check_still_joined(void)
     handle(&lost);
 }
 
+/*
+ * A restart loses neither the time nor the weather (carry.h). Only with a saved network: without
+ * its zone there is no telling the local time from it.
+ */
+static void take_time_back(void)
+{
+    int64_t utc;
+    if (!s_saved.ssid[0] || !carry_time(&s_carry, esp_clk_rtc_time(), &utc)) return;
+    const struct timeval now = { .tv_sec = (time_t)utc };
+    if (settimeofday(&now, NULL) != 0) return;
+    s_time_known = true;
+    say("the time was kept over the restart");
+}
+
 static void net_task(void *arg)
 {
     (void)arg;
     saved_load();
+    take_time_back();
+    publish();                  /* the place shows before the radio has started */
     if (s_saved.ssid[0]) rejoin_saved();
     int64_t last = now_ms();
     for (;;) {
         msg_t m;
-        if (xQueueReceive(s_queue, &m, pdMS_TO_TICKS(TICK_MS)) == pdTRUE) handle(&m);
+        if (xQueueReceive(s_queue, &m, pdMS_TO_TICKS(s_asleep ? TICK_ASLEEP_MS : TICK_MS)) == pdTRUE) handle(&m);
         else check_still_joined();      /* only when nothing is waiting to be read */
         sleep_radio(atomic_load(&s_want_asleep));
         dns_serve();
@@ -754,7 +971,12 @@ static void net_task(void *arg)
         act(what);
         if (s_retry_at && now >= s_retry_at) rejoin_saved();
         /* what could not be written or erased is written as it now stands */
-        if (s_unsaved && now >= s_store_at) saved_store();
+        if (s_unsaved && now >= s_store_at) {
+            saved_store();
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            if (!s_unsaved && s_kept < 0) s_kept = 1;   /* a page still asking hears that it is kept now */
+            xSemaphoreGive(s_lock);
+        }
         /* a join that neither works nor fails would otherwise be the last one */
         if (s_saved.ssid[0] && !s_has_ip && !s_retry_at && !s_ap && !s_asleep && s_lost_at
             && now - s_lost_at > MISSING_MS && now - s_listed_at > 60000) {
@@ -762,6 +984,7 @@ static void net_task(void *arg)
             rejoin_saved();
         }
         publish();
+        weather_net_tick(s_has_ip && s_time_known && !s_asleep && !s_ap);
     }
 }
 
@@ -769,6 +992,7 @@ void net_start(void)
 {
     if (s_queue) return;
     s_lock = xSemaphoreCreateMutex();
+    s_nets = heap_caps_calloc(PORTAL_NETWORKS, sizeof *s_nets, MALLOC_CAP_SPIRAM);
     QueueHandle_t queue = xQueueCreate(16, sizeof(msg_t));
     if (!s_lock || !queue) return;
     s_queue = queue;
@@ -797,6 +1021,17 @@ void net_status(netview_t *out)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = s_view;
+    xSemaphoreGive(s_lock);
+}
+
+void net_outside(outside_t *out)
+{
+    if (!s_lock) {
+        memset(out, 0, sizeof *out);
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = s_outside;
     xSemaphoreGive(s_lock);
 }
 

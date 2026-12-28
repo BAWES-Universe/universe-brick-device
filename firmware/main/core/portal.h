@@ -17,7 +17,7 @@
 #define PORTAL_NETWORKS 20          /* shown to the phone */
 
 /*
- * Reads ssid=..&pass=..&tz=..&off=.. as a browser sends it. Returns NULL and fills *out, or a
+ * Reads ssid=..&pass=..&tz=..&off=..&city=.. as a browser sends it. Returns NULL and fills *out, or a
  * short sentence for the person. Nothing is taken that is not checked.
  */
 const char *portal_form(const char *body, size_t len, wifi_creds_t *out);
@@ -44,9 +44,18 @@ bool portal_header_exact(const char *value, const char *want);
 /* A Content-Type naming a posted form, with or without something after it. */
 bool portal_form_type(const char *value);
 
-typedef enum { ROUTE_PAGE, ROUTE_NETWORKS, ROUTE_STATUS, ROUTE_CONNECT, ROUTE_SCAN, ROUTE_REDIRECT } route_t;
+typedef enum { ROUTE_PAGE, ROUTE_NETWORKS, ROUTE_STATUS, ROUTE_CONNECT, ROUTE_SCAN, ROUTE_REDIRECT, ROUTE_CITIES } route_t;
 /* post: the method is POST. Anything unknown, such as a phone's "am I online" address, is sent to the page. */
 route_t portal_route(const char *uri, bool post);
+
+/* The time zone name of "/cities?tz=..", or an empty string. */
+void portal_query_zone(const char *uri, char *zone, size_t room);
+/*
+ * {"mine":30,"zone":30,"list":[[number,"name"],[number,"name",land,ground],..]}: the city shown as chosen,
+ * the one that goes with the time zone (used when none is chosen), and the cities by name, with which
+ * picture or ground for those that have their own. 0 if it does not fit.
+ */
+size_t portal_cities_json(int mine, int of_zone, char *out, size_t room);
 
 /* WIFI:T:WPA;S:name;P:password;; with the signs that mean something escaped. */
 bool portal_wifi_text(const char *name, const char *pass, char *out, size_t room);

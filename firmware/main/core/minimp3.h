@@ -2,7 +2,8 @@
 #define MINIMP3_H
 /*
     Changed for the Brick device (the only change): mp3dec_decode_frame() took about 16 KB of working
-    memory on the stack. The caller now hands it over once with mp3dec_set_scratch().
+    memory on the stack. The caller now hands it over once with mp3dec_set_scratch(), or with each
+    call of mp3dec_decode_frame_in(), for a second decoder on another task.
     Licence: CC0 1.0, see minimp3_LICENSE next to this file. Copy taken from the crate minimp3-sys 0.3.2.
 */
 #include <stddef.h>
@@ -35,6 +36,9 @@ extern "C" {
 void mp3dec_init(mp3dec_t *dec);
 size_t mp3dec_scratch_size(void);
 void mp3dec_set_scratch(void *memory);  /* mp3dec_scratch_size() bytes, aligned for float; one decoder at a time */
+/* the same as mp3dec_decode_frame(), with working memory of its own */
+int mp3dec_decode_frame_in(void *memory, mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, int16_t *pcm,
+                           mp3dec_frame_info_t *info);
 #ifndef MINIMP3_FLOAT_OUTPUT
 typedef int16_t mp3d_sample_t;
 #else /* MINIMP3_FLOAT_OUTPUT */
@@ -1702,12 +1706,12 @@ void mp3dec_set_scratch(void *memory)
     mp3dec_working = (mp3dec_scratch_t *)memory;
 }
 
-int mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_sample_t *pcm, mp3dec_frame_info_t *info)
+static int mp3dec_frame_with(mp3dec_scratch_t *scratch, mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes,
+                             mp3d_sample_t *pcm, mp3dec_frame_info_t *info)
 {
     int i = 0, igr, frame_size = 0, success = 1;
     const uint8_t *hdr;
     bs_t bs_frame[1];
-    mp3dec_scratch_t *const scratch = mp3dec_working;
     if (!scratch)
     {
         info->frame_bytes = 0;
@@ -1801,6 +1805,19 @@ int mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_s
     }
     return success*hdr_frame_samples(dec->header);
 }
+
+int mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_sample_t *pcm, mp3dec_frame_info_t *info)
+{
+    return mp3dec_frame_with(mp3dec_working, dec, mp3, mp3_bytes, pcm, info);
+}
+
+#ifndef MINIMP3_FLOAT_OUTPUT
+int mp3dec_decode_frame_in(void *memory, mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, int16_t *pcm,
+                           mp3dec_frame_info_t *info)
+{
+    return mp3dec_frame_with((mp3dec_scratch_t *)memory, dec, mp3, mp3_bytes, pcm, info);
+}
+#endif
 
 #ifdef MINIMP3_FLOAT_OUTPUT
 void mp3dec_f32_to_s16(const float *in, int16_t *out, int num_samples)

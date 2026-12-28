@@ -75,8 +75,13 @@ bool link_key_sign(const uint8_t *der, size_t len, const char *text, char *out, 
 
 bool link_digest(const char *text, char out[LINK_DIGEST_ROOM])
 {
+    return link_digest_bytes(text, strlen(text), out);
+}
+
+bool link_digest_bytes(const void *data, size_t len, char out[LINK_DIGEST_ROOM])
+{
     uint8_t hash[32];
-    if (mbedtls_sha256((const unsigned char *)text, strlen(text), hash, 0)) return false;
+    if (mbedtls_sha256((const unsigned char *)data, len, hash, 0)) return false;
     static const char hex[] = "0123456789abcdef";
     for (int i = 0; i < 32; i++) {
         out[2 * i] = hex[hash[i] >> 4];
@@ -90,6 +95,15 @@ bool link_secret_make(char out[LINK_SECRET_ROOM], link_rng_t rng, void *ctx)
 {
     uint8_t raw[32];
     const bool ok = !rng(ctx, raw, sizeof raw) && encode(raw, sizeof raw, out, LINK_SECRET_ROOM);
+    mbedtls_platform_zeroize(raw, sizeof raw);
+    return ok;
+}
+
+bool link_turn_make(char out[LINK_TURN_ROOM], link_rng_t rng, void *ctx)
+{
+    uint8_t raw[16];
+    memcpy(out, "dev:", 4);
+    const bool ok = !rng(ctx, raw, sizeof raw) && encode(raw, sizeof raw, out + 4, LINK_TURN_ROOM - 4);
     mbedtls_platform_zeroize(raw, sizeof raw);
     return ok;
 }

@@ -29,6 +29,17 @@
 #define LEVEL_WINDOW 1024       /* samples looked at together for the Brick's dancing */
 #define LEVEL_QUIET 200.0f      /* softer than this is silence */
 
+/* What the Brick says */
+#define SAY_AT_FULL 1.0f        /* at full volume, as loud as it was made */
+#define UNDER_SAY .12f          /* music under it, about 18 dB down */
+#define UNDER_DOWN_S 0.15f
+#define UNDER_UP_S 0.4f
+#define SAY_CUT_S 0.008f
+#define SAY_WINDOW 512
+#define HUSH_S 0.12f
+
+enum { SAY_IDLE, SAY_ON, SAY_CUT };
+
 typedef struct {
     float hz, seconds, level, delay, to_hz;
     wave_t wave;
@@ -76,6 +87,17 @@ static unsigned s_ring_heard = UINT32_MAX;  /* audio task only, from here on */
 static bool s_primed;
 static float s_song_gain, s_duck = 1, s_square_sum, s_loudest;
 static int s_square_count;
+
+/* ---- what the Brick says: written by one task, read by the audio task ---- */
+static int16_t *s_say;
+static uint32_t s_say_size;
+static atomic_uint s_say_w, s_say_r;
+static atomic_int s_say_state;
+static atomic_bool s_say_ended, s_hush;
+static atomic_int s_say_level;              /* thousandths */
+static float s_say_gain, s_under = 1, s_hushed = 1, s_say_squares;
+static int s_say_count;
+static bool s_say_primed;
 
 /* ---- written by the drawing task ---- */
 static note_t s_queue[QUEUE];
@@ -250,9 +272,64 @@ bool music_playing(void) { return atomic_load(&s_playing); }
 int music_track(void) { return (int)(atomic_load(&s_song) & 0xff); }
 float music_level(void) { return (float)atomic_load(&s_level) / 1000; }
 
+void sound_say_set(int16_t *ring, uint32_t ring_len)
+{
+    if (!ring || ring_len < 2 || (ring_len & (ring_len - 1))) return;
+    s_say = ring;
+    s_say_size = ring_len;
+}
+
+bool sound_say_begin(void)
+{
+    if (!s_say || atomic_load(&s_say_state) != SAY_IDLE) return false;
+    atomic_store(&s_say_ended, false);
+    atomic_store_explicit(&s_say_w, atomic_load(&s_say_r), memory_order_release);
+    atomic_store_explicit(&s_say_state, SAY_ON, memory_order_release);
+    return true;
+}
+
+int sound_say_room(void)
+{
+    if (atomic_load(&s_say_state) != SAY_ON) return 0;
+    return (int)(s_say_size - (atomic_load(&s_say_w) - atomic_load_explicit(&s_say_r, memory_order_acquire)));
+}
+
+void sound_say_write(const int16_t *s, int n)
+{
+    const int room = sound_say_room();
+    if (n > room) n = room;
+    if (n <= 0) return;
+    unsigned w = atomic_load_explicit(&s_say_w, memory_order_relaxed);
+    for (int i = 0; i < n; i++) s_say[w++ & (s_say_size - 1)] = s[i];
+    atomic_store_explicit(&s_say_w, w, memory_order_release);
+}
+
+void sound_say_end(void) { atomic_store_explicit(&s_say_ended, true, memory_order_release); }
+
+void sound_say_stop(void)
+{
+    int on = SAY_ON;
+    atomic_compare_exchange_strong(&s_say_state, &on, SAY_CUT);
+}
+
+bool sound_say_active(void) { return atomic_load(&s_say_state) != SAY_IDLE; }
+
+void sound_say_drop(void)
+{
+    atomic_store(&s_say_r, atomic_load(&s_say_w));
+    atomic_store(&s_say_level, 0);
+    s_say_gain = s_say_squares = 0;
+    s_say_count = 0;
+    atomic_store(&s_say_state, SAY_IDLE);
+}
+unsigned sound_say_left(void) { return atomic_load(&s_say_w) - atomic_load(&s_say_r); }
+float sound_say_level(void) { return (float)atomic_load(&s_say_level) / 1000; }
+void sound_hush(bool on) { atomic_store(&s_hush, on); }
+
 bool sound_busy(void)
 {
-    return atomic_load(&s_playing) || atomic_load(&s_sounding) || atomic_load(&s_level) > 0
+    return atomic_load(&s_say_state) != SAY_IDLE
+           || atomic_load(&s_playing) || atomic_load(&s_sounding) || atomic_load(&s_level) > 0
            || atomic_load(&s_whirr_seq) != atomic_load(&s_whirr_heard)
            || atomic_load(&s_head) != atomic_load(&s_tail)
            /* another song was chosen while paused: its predecessor's samples have to be dropped */
@@ -292,6 +369,18 @@ void sound_reset(void)
     atomic_store(&s_ring_for, UINT32_MAX);
     atomic_store(&s_ring_ended, false);
     atomic_store(&s_dry, 0);
+    s_say = NULL;
+    s_say_size = 0;
+    atomic_store(&s_say_w, 0);
+    atomic_store(&s_say_r, 0);
+    atomic_store(&s_say_state, SAY_IDLE);
+    atomic_store(&s_say_ended, false);
+    atomic_store(&s_say_level, 0);
+    atomic_store(&s_hush, false);
+    s_say_gain = s_say_squares = 0;
+    s_under = s_hushed = 1;
+    s_say_count = 0;
+    s_say_primed = false;
     s_ring_heard = UINT32_MAX;
     s_primed = false;
     s_song_gain = 0;
@@ -487,6 +576,18 @@ void sound_render(int16_t *out, int frames, int rate)
     const float song_full = sound_volume() * SONG_AT_FULL;
     const float duck_down = (1 - DUCK) / (DUCK_DOWN_S * (float)rate), duck_up = (1 - DUCK) / (DUCK_UP_S * (float)rate);
 
+    const int say_state = atomic_load_explicit(&s_say_state, memory_order_acquire);
+    const bool say_ended = atomic_load_explicit(&s_say_ended, memory_order_acquire);
+    const unsigned say_w = atomic_load_explicit(&s_say_w, memory_order_acquire);
+    unsigned say_r = atomic_load_explicit(&s_say_r, memory_order_relaxed);
+    if (say_state == SAY_IDLE) s_say_primed = false;
+    else if (say_ended || say_w - say_r >= (unsigned)(PRIME_S * (float)rate)) s_say_primed = true;
+    const float say_full = say_state == SAY_ON ? sound_volume() * SAY_AT_FULL : 0;
+    const float say_step = 1 / (SAY_CUT_S * (float)rate);
+    const float under_want = say_state == SAY_ON ? UNDER_SAY : 1;
+    const float under_step = (1 - UNDER_SAY) / ((say_state == SAY_ON ? UNDER_DOWN_S : UNDER_UP_S) * (float)rate);
+    const float hush_want = atomic_load(&s_hush) ? 0 : 1, hush_step = 1 / (HUSH_S * (float)rate);
+
     for (int i = 0; i < frames; i++) {
         if (tunes && s_to_beat-- <= 0) {
             beat(k, s_step, rate);
@@ -543,11 +644,48 @@ void sound_render(int16_t *out, int frames, int rate)
             }
         }
 
-        const float x = soft_limit((music + fx * s_fx_gain + s_declick) * s_master + from_song);
+        float said = 0;
+        if (say_state != SAY_IDLE) {
+            s_say_gain = glide(s_say_gain, say_full, say_step);
+            if (s_say_primed && say_r != say_w) {
+                /* the last few samples die away: a voice cut off part way through a wave would click */
+                const float last = say_ended ? clampf((float)(say_w - say_r) * say_step, 0, 1) : 1;
+                const float v = s_say[say_r++ & (s_say_size - 1)];
+                said = v / 32768 * s_say_gain * last;
+                s_say_squares += v * v;
+                if (++s_say_count == SAY_WINDOW) {
+                    /* speech has its peaks far over its loudness: a quarter of full scale is loud */
+                    atomic_store(&s_say_level, (int)(clampf(sqrtf(s_say_squares / SAY_WINDOW) / 8000, 0, 1) * 1000));
+                    s_say_squares = 0;
+                    s_say_count = 0;
+                }
+            }
+        }
+        s_under = glide(s_under, under_want, under_step);
+        s_hushed = glide(s_hushed, hush_want, hush_step);
+
+        const float x = soft_limit(((music * s_under + fx * s_fx_gain + s_declick) * s_master + from_song * s_under
+                                    + said) * s_hushed);
         out[i] = (int16_t)lrintf(x * 32767);
         s_declick *= declick_fall;
         if (fabsf(s_declick) < 1e-5f) s_declick = 0;
         s_beat_level *= level_fall;
+    }
+
+    if (say_state != SAY_IDLE) {
+        /* played out, or cut and faded: the rest is dropped, and the writer may begin again */
+        const bool cut = say_state == SAY_CUT && (s_say_gain == 0 || say_r == say_w);
+        if (cut || (say_state == SAY_ON && say_ended && say_r == say_w)) {
+            if (cut) say_r = atomic_load(&s_say_w);
+            atomic_store_explicit(&s_say_r, say_r, memory_order_release);
+            atomic_store(&s_say_level, 0);
+            s_say_gain = s_say_squares = 0;
+            s_say_count = 0;
+            int was = say_state;
+            atomic_compare_exchange_strong(&s_say_state, &was, SAY_IDLE);
+        } else {
+            atomic_store_explicit(&s_say_r, say_r, memory_order_release);
+        }
     }
 
     /* what belongs to a song no longer chosen is dropped once it has faded */

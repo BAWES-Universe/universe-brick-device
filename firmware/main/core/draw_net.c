@@ -18,18 +18,18 @@ enum { APP_FONT_SMALL = 0, APP_FONT_MID = 1, APP_FONT_TITLE = 3 };
 _Static_assert(NET_QR_BYTES == qrcodegen_BUFFER_LEN_FOR_VERSION(NET_QR_VERSION), "room for the code");
 
 /* words in one of this file's two sizes, centred on cx, the middle of the line at cy */
-static void words(render_t *r, int font, const char *s, float cx, float cy, uint32_t color)
+static void words_seen(render_t *r, int font, const char *s, float cx, float cy, uint32_t color, float alpha)
 {
     const net_font_t *f = &NET_FONT[font];
     int width = 0;
-    for (const char *p = s; *p; p++)
-        if (*p >= 32 && *p < 127) width += f->glyph[*p - 32].adv;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+        if (*p >= 32 && *p <= 127) width += f->glyph[*p - 32].adv;
     int left = (int)floorf(cx - width / 2.0f + .5f);
-    for (const char *p = s; *p; p++) {
-        if (*p < 32 || *p >= 127) continue;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p < 32 || *p > 127) continue;
         const net_glyph_t *g = &f->glyph[*p - 32];
         if (g->w) {
-            render_op_t op = render_op_new(OP_NETGLYPH, color, 1);
+            render_op_t op = render_op_new(OP_NETGLYPH, color, alpha);
             op.a = (int16_t)(left + g->ox);
             op.b = (int16_t)((int)floorf(cy + .5f) + g->oy);
             op.face = (uint8_t)font;
@@ -38,6 +38,18 @@ static void words(render_t *r, int font, const char *s, float cx, float cy, uint
         }
         left += g->adv;
     }
+}
+
+static void words(render_t *r, int font, const char *s, float cx, float cy, uint32_t color)
+{
+    words_seen(r, font, s, cx, cy, color, 1);
+}
+
+/* white words with a soft shadow, so they read on a pale sky */
+static void over_sky(render_t *r, int font, const char *s, float cx, float cy)
+{
+    words_seen(r, font, s, cx, cy + 2, 0x000000, .3f);
+    words(r, font, s, cx, cy, 0xFFFFFF);
 }
 
 static void note(render_t *r, const char *s, float y) { words(r, NET_FONT_NOTE, s, SCREEN_C, y, 0xC9C8C4); }
@@ -49,16 +61,27 @@ static void brick(render_t *r, const world_t *w, float y, float px, brick_face_t
     render_add_brick(r, SCREEN_C, y, px, .012f * sinf((float)fmod(w->now * 1.7, 6.2831853)), 0, 0, face, w->color, dx, dy);
 }
 
-/* Makes the code if it is not the one already made; returns its side in squares, or 0. */
+static bool code_of(const char *text, uint8_t qr[NET_QR_BYTES], uint8_t scratch[NET_QR_BYTES])
+{
+    return qrcodegen_encodeText(text, scratch, qr, qrcodegen_Ecc_MEDIUM, 1, 6, qrcodegen_Mask_AUTO, true);
+}
+
+bool net_code_make(const char *name, const char *pass, uint8_t qr[NET_QR_BYTES], uint8_t scratch[NET_QR_BYTES])
+{
+    char text[64];
+    return name[0] && portal_wifi_text(name, pass, text, sizeof text) && code_of(text, qr, scratch);
+}
+
+/* Takes or makes the code if it is not the one already held; returns its side in squares, or 0. */
 static int code_for(render_t *r, const netview_t *v)
 {
     char text[64];
     if (!v->name[0] || !portal_wifi_text(v->name, v->pass, text, sizeof text)) return 0;
     if (strcmp(text, r->qr_for)) {
-        uint8_t scratch[NET_QR_BYTES];
         r->qr_for[0] = 0;
-        if (!qrcodegen_encodeText(text, scratch, r->qr, qrcodegen_Ecc_MEDIUM, 1, 6, qrcodegen_Mask_AUTO, true))
-            return 0;
+        uint8_t scratch[NET_QR_BYTES];
+        if (v->qr) memcpy(r->qr, v->qr, sizeof r->qr);       /* made by the board already */
+        else if (!code_of(text, r->qr, scratch)) return 0;
         memcpy(r->qr_for, text, strlen(text) + 1);
     }
     return qrcodegen_getSize(r->qr);
@@ -116,8 +139,8 @@ static void setup_screen(render_t *r, const world_t *w)
             note(r, line, 378);
             note(r, "then open " PORTAL_IP, 406);
         } else {
-            note(r, "Scan with your phone and", 352);
-            note(r, "pick your Wi-Fi there", 380);
+            note(r, "Scan with your phone and", 350);
+            note(r, "pick your Wi-Fi there", 377);
         }
         return;
     case SETUP_PAGE:
@@ -197,10 +220,15 @@ void net_build(render_t *r, const world_t *w)
 void net_build_home(render_t *r, const world_t *w)
 {
     const netview_t *v = &w->net.v;
-    if (v->time_known) words(r, NET_FONT_CLOCK, v->time, SCREEN_C, 62, 0xFFFFFF);
+    if (v->time_known) over_sky(r, NET_FONT_CLOCK, v->time, SCREEN_C, 54);
+    if (v->time_known && w->living.temp != TEMP_UNKNOWN) {
+        char degrees[8];
+        snprintf(degrees, sizeof degrees, "%d\x7f", w->living.temp);
+        over_sky(r, NET_FONT_NOTE, degrees, SCREEN_C + 4, 87);
+    }
     if (!v->missing) return;
     /* a small pixel signal sign with a cross: the remembered network is not there */
-    const float x = SCREEN_C - 18, y = v->time_known ? 98 : 70;
+    const float x = SCREEN_C - 18, y = v->time_known ? 106 : 70;
     for (int i = 0; i < 3; i++)
         render_add_rect(r, x + i * 8, y + 8 - i * 6, 6, 8 + i * 6, 0xFFFFFF, .5f);
     for (int i = 0; i < 3; i++) {
@@ -218,22 +246,34 @@ void net_paint(const render_t *r, uint16_t *fb, const render_op_t *op, rect_t c)
             for (int x = c.x0; x <= c.x1; x++) {
                 const int i = x - op->a, j = y - op->b;
                 if (i >= 0 && j >= 0 && i < g->w && j < g->h)
-                    blend(&fb[y * SCREEN_PX + x], op->rgb, f->alpha[g->at + (unsigned)(j * g->w + i)]);
+                    blend(&fb[y * SCREEN_PX + x], op->rgb,
+                          f->alpha[g->at + (unsigned)(j * g->w + i)] * op->alpha / 255);
             }
         return;
     }
-    /* the code: black squares on a white card with rounded corners */
-    const int side = qrcodegen_getSize(r->qr), box = op->c, radius = 18;
-    for (int y = c.y0; y <= c.y1; y++)
-        for (int x = c.x0; x <= c.x1; x++) {
-            const int i = x - op->a, j = y - op->b;
-            if (i < 0 || j < 0 || i >= box || j >= box) continue;
-            const int cx = i < radius ? radius - i : i >= box - radius ? i - (box - radius - 1) : 0;
-            const int cy = j < radius ? radius - j : j >= box - radius ? j - (box - radius - 1) : 0;
-            if (cx * cx + cy * cy > radius * radius) continue;
-            const int px = op->face, mx = i / px - QR_QUIET, my = j / px - QR_QUIET;
-            const bool dark = i >= QR_QUIET * px && j >= QR_QUIET * px && mx < side && my < side
-                              && qrcodegen_getModule(r->qr, mx, my);
-            fb[y * SCREEN_PX + x] = dark ? 0 : 0xFFFF;
+    /* the code: black squares on a white card with rounded corners. A row at a time and a square at
+       a time: asking about every pixel by itself was too slow for the frame that first shows it. */
+    const int side = qrcodegen_getSize(r->qr), box = op->c, radius = 18, px = op->face;
+    for (int y = c.y0; y <= c.y1; y++) {
+        const int j = y - op->b;
+        if (j < 0 || j >= box) continue;
+        const int cy = j < radius ? radius - j : j >= box - radius ? j - (box - radius - 1) : 0;
+        int reach = radius;                 /* how far into a corner this row goes */
+        while (reach * reach > radius * radius - cy * cy) reach--;
+        int from = op->a + radius - reach, to = op->a + box - radius + reach;    /* to: just past */
+        if (from < c.x0) from = c.x0;
+        if (to > c.x1 + 1) to = c.x1 + 1;
+        if (to <= from) continue;
+        uint16_t *row = &fb[y * SCREEN_PX];
+        fill_run(row + from, to - from, 0xFFFF);
+        const int my = j / px - QR_QUIET;
+        if (j < QR_QUIET * px || my >= side) continue;
+        for (int mx = 0; mx < side; mx++) {
+            if (!qrcodegen_getModule(r->qr, mx, my)) continue;
+            int a = op->a + (QR_QUIET + mx) * px, b = a + px;
+            if (a < from) a = from;
+            if (b > to) b = to;
+            if (b > a) fill_run(row + a, b - a, 0);
         }
+    }
 }

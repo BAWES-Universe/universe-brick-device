@@ -14,24 +14,6 @@ int pc_sends_to_fail, pc_strips_to_fail;
 void pc_jump(uint32_t ms) { s_ms += ms; }
 uint32_t pc_clock(void) { return s_ms; }
 
-void pc_load_scene(scene_t scene, uint16_t *dst)
-{
-    static const char *const name[] = { "sunset", "night", "rain" };
-    const size_t size = SCREEN_PX * SCREEN_PX * sizeof(uint16_t);
-    if (scene == SCENE_BLACK) {
-        memset(dst, 0, size);
-        return;
-    }
-    char path[600];
-    snprintf(path, sizeof path, "%s/scene_%s.bin", ASSET_DIR, name[scene]);
-    FILE *f = fopen(path, "rb");
-    if (!f || fread(dst, 1, size, f) != size) {
-        fprintf(stderr, "cannot read %s\n", path);
-        exit(1);
-    }
-    fclose(f);
-}
-
 static uint32_t tick(void) { return s_ms; }
 
 uint16_t *pc_strip(void)

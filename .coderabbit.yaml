@@ -12,5 +12,9 @@ reviews:
     - "!firmware/main/core/net_ui.h"
     - "!firmware/main/core/stickers.h"
     - "!firmware/main/core/zones.h"
+    - "!firmware/main/core/cities.h"
+    - "!firmware/main/core/land_data.h"
+    - "!firmware/main/core/brick_caption.h"
+    - "!firmware/main/setup_page_data.h"
     # written by the build
     - "!firmware/sdkconfig.final"

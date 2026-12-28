@@ -1,6 +1,9 @@
 #include "portal.h"
 
 #include <stdio.h>
+
+#include "city.h"
+
 #include <string.h>
 
 static int hex(char c)
@@ -47,7 +50,7 @@ const char *portal_form(const char *body, size_t len, wifi_creds_t *out)
     memset(out, 0, sizeof *out);
     if (!body || !len || len > PORTAL_BODY_MAX) return BAD;
 
-    char number[8] = "";
+    char number[8] = "", city[8] = "", who[12] = "";
     unsigned seen = 0;
     size_t at = 0;
     while (at < len) {
@@ -71,6 +74,10 @@ const char *portal_form(const char *body, size_t len, wifi_creds_t *out)
             to = out->zone, room = sizeof out->zone, bit = 4;
         } else if (klen == 3 && !memcmp(field, "off", 3)) {
             to = number, room = sizeof number, bit = 8;
+        } else if (klen == 4 && !memcmp(field, "city", 4)) {
+            to = city, room = sizeof city, bit = 16;
+        } else if (klen == 2 && !memcmp(field, "id", 2)) {
+            to = who, room = sizeof who, bit = 32;
         } else {
             return BAD;
         }
@@ -104,7 +111,46 @@ const char *portal_form(const char *body, size_t len, wifi_creds_t *out)
     for (; *p >= '0' && *p <= '9'; p++) minutes = minutes * 10 + (*p - '0');
     if (*p || minutes > 14 * 60) minutes = 0;
     out->offset_min = (int16_t)(sign * minutes);
+    int number_of_city = 0;
+    for (p = city; *p >= '0' && *p <= '9'; p++) number_of_city = number_of_city * 10 + (*p - '0');
+    if (*p || !city_known(number_of_city)) number_of_city = 0;
+    out->city = (uint16_t)number_of_city;
+    uint64_t of_page = 0;
+    for (p = who; *p >= '0' && *p <= '9'; p++) of_page = of_page * 10 + (unsigned)(*p - '0');
+    out->who = *p || of_page > UINT32_MAX ? 0 : (uint32_t)of_page;
     return NULL;
+}
+
+/* ---------------------------------------------------------------- the list of cities */
+
+void portal_query_zone(const char *uri, char *zone, size_t room)
+{
+    zone[0] = 0;
+    const char *at = strchr(uri, '?');
+    if (!at || strncmp(at + 1, "tz=", 3)) return;
+    at += 4;
+    if (decode(at, strcspn(at, "&#"), zone, room) < 0 || !zone_name_ok(zone)) zone[0] = 0;
+}
+
+size_t portal_cities_json(int mine, int of_zone, char *out, size_t room)
+{
+    int n = snprintf(out, room, "{\"mine\":%d,\"zone\":%d,\"list\":[", city_known(mine) ? mine : 0,
+                     city_known(of_zone) ? of_zone : 0);
+    if (n < 0 || (size_t)n >= room) return 0;
+    size_t at = (size_t)n;
+    for (int i = 0; i < city_count(); i++) {
+        int number = 0, land = 0, ground = 0;
+        const char *name = city_at(i, &number);
+        city_drawn(i, &land, &ground);
+        /* most are the small town on grass, and say nothing of it */
+        char drawn[24] = "";
+        if (land != LAND_TOWN || ground != GROUND_GRASS) snprintf(drawn, sizeof drawn, ",%d,%d", land, ground);
+        n = snprintf(out + at, room - at, "%s[%d,\"%s\"%s]", i ? "," : "", number, name, drawn);
+        if (n < 0 || at + (size_t)n + 3 > room) return 0;
+        at += (size_t)n;
+    }
+    memcpy(out + at, "]}", 3);
+    return at + 2;
 }
 
 /* ---------------------------------------------------------------- the list of networks */
@@ -250,6 +296,7 @@ route_t portal_route(const char *uri, bool post)
     if (IS("/")) return ROUTE_PAGE;
     if (IS("/networks")) return ROUTE_NETWORKS;
     if (IS("/status")) return ROUTE_STATUS;
+    if (IS("/cities")) return ROUTE_CITIES;
 #undef IS
     return ROUTE_REDIRECT;
 }

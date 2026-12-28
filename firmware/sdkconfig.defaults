@@ -10,6 +10,12 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_FREERTOS_HZ=1000
+# The chip's sleep (main/sleeper.c): only with the screen off and no cable.
+CONFIG_PM_ENABLE=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
+# A second guard of its own: no sleep while a computer is heard on the USB port.
+CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # Screen and touch are looked at every 16 ms, not every 33.
 CONFIG_LV_DEF_REFR_PERIOD=16
@@ -24,6 +30,9 @@ CONFIG_BSP_ERROR_CHECK=n
 # memory are left off. Nothing here needs speed.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# A certificate's first and last day are checked too. Nothing secure may start before the clock is
+# set from the network (net.c); test_emu/tls_dates shows what is refused.
+CONFIG_MBEDTLS_HAVE_TIME_DATE=y
 CONFIG_ESP_WIFI_IRAM_OPT=n
 CONFIG_ESP_WIFI_RX_IRAM_OPT=n
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
@@ -41,3 +50,4 @@ CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y
 CONFIG_LV_MEM_SIZE_KILOBYTES=32
 # One device, so no need to wait up to 5 s before asking the time: the setup check is waiting.
 CONFIG_LWIP_SNTP_STARTUP_DELAY=n
+# No address of a weather sheet here: a build asks nobody unless it is given CONFIG_BRICK_WEATHER_URL.

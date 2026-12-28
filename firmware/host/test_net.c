@@ -9,7 +9,9 @@
 
 #include "clock.h"
 #include "pc.h"
+#include "city.h"
 #include "portal.h"
+#include "weather.h"
 #include "qrcodegen.h"
 #include "render_int.h"
 #include "setup.h"
@@ -66,14 +68,26 @@ static setup_t shown(void)
     return s;
 }
 
+static int rejoins;             /* tries at the remembered network, told apart from the rest */
+
 static int after(setup_t *s, uint32_t ms)
 {
     int what = 0;
     for (uint32_t t = 0; t < ms; t += 50) {
-        what |= setup_tick(s, 50);
+        const int now = setup_tick(s, 50);
+        if (now & ACT_REJOIN) rejoins++;
+        what |= now & ~ACT_REJOIN;
         note_line(s);
     }
     return what;
+}
+
+/* how many times the remembered network is tried in this long */
+static int tries_in(setup_t *s, uint32_t ms)
+{
+    const int before = rejoins;
+    after(s, ms);
+    return rejoins - before;
 }
 
 static bool all_in(const char *s, const char *signs)
@@ -139,6 +153,14 @@ static void test_it_fails(void)
     fails_with(212, 3, FAIL_NOT_FOUND, "too weak");
     fails_with(210, 3, FAIL_OTHER, "wrong kind of security");
     fails_with(203, 3, FAIL_OTHER, "refused");
+
+    /* however long the tick that ends a try, the wait for the remembered network starts after it */
+    setup_t late = shown();
+    wifi_creds_t mine = creds();
+    mine.who = 77;
+    setup_submit(&late, &mine);
+    CHECK(setup_tick(&late, SETUP_TRY_MS + 2000) == ACT_DROP, "tried again as it failed");
+    CHECK(late.who == 77 && !late.trial.who, "whose try it was is not kept");
 
     setup_t s = shown();
     const wifi_creds_t c = creds();
@@ -233,6 +255,60 @@ static void test_waiting(void)
     CHECK(setup_close(&s) == ACT_STOP && s.stage == SETUP_OFF, "BOOT did not close");
 }
 
+/* The old network stays the Brick's until a new one works. */
+static void test_remembered(void)
+{
+    setup_t s = shown();
+    CHECK(!tries_in(&s, SETUP_REJOIN_FIRST_MS - 100), "tried before the networks were looked for");
+    CHECK(tries_in(&s, 200) == 1, "not tried while nobody has joined");
+    CHECK(!tries_in(&s, SETUP_REJOIN_MS - 200), "tried again too soon for a phone to get in");
+    CHECK(tries_in(&s, 200) == 1, "not tried again");
+
+    /* a phone on the Brick's network: the radio stays with it */
+    setup_station(&s, true);
+    CHECK(!tries_in(&s, 2 * SETUP_REJOIN_MS), "tried with a phone there");
+    setup_requested(&s, true);
+    CHECK(!tries_in(&s, 2 * SETUP_REJOIN_MS), "tried while the page is open");
+    setup_station(&s, false);
+    CHECK(!tries_in(&s, SETUP_REJOIN_MS - 100), "tried at once when the phone left");
+    CHECK(tries_in(&s, 200) == 1, "not tried after the phone left");
+
+    /* a new network that does not work: back to the old one at once, phone or not */
+    s = shown();
+    setup_station(&s, true);
+    setup_requested(&s, true);
+    wifi_creds_t c = { .ssid = "Home", .pass = "wrong one" };
+    CHECK(setup_submit(&s, &c) == ACT_CONNECT, "not tried");
+    CHECK(!tries_in(&s, 1000), "the old one was tried during a try of the new");
+    CHECK(setup_lost(&s, 202) == ACT_CONNECT && setup_lost(&s, 202) == ACT_DROP, "did not fail");
+    CHECK(!tries_in(&s, SETUP_BACK_MS - 100), "the phone was given no time to hear it");
+    CHECK(tries_in(&s, 200) == 1, "not back to the old one at once");
+    CHECK(!tries_in(&s, 2 * SETUP_REJOIN_MS), "tried again with the phone there");
+    setup_station(&s, false);
+    CHECK(tries_in(&s, SETUP_REJOIN_MS + 100) == 1, "not tried once the phone left");
+
+    /* sending another one in the pause calls the return off */
+    s = shown();
+    setup_station(&s, true);
+    setup_submit(&s, &c);
+    setup_lost(&s, 202);
+    setup_lost(&s, 202);
+    CHECK(setup_submit(&s, &c) == ACT_CONNECT && !tries_in(&s, SETUP_BACK_MS + 100), "the old one cut into the new try");
+
+    /* never while joining the new one, once it worked, or before the Brick's network is up */
+    after(&s, 0);
+    CHECK(setup_got_address(&s) == ACT_CHECK && !tries_in(&s, 1000), "tried while checking");
+    CHECK(setup_internet(&s) == ACT_SAVE && !tries_in(&s, SETUP_DONE_MS - 100), "tried once the new one worked");
+    setup_t starting = { 0 };
+    setup_open(&starting, RANDOM);
+    CHECK(!tries_in(&starting, SETUP_REJOIN_FIRST_MS + 100), "tried while the Brick's network came up");
+
+    /* and nothing after setup has closed */
+    s = shown();
+    setup_close(&s);
+    CHECK(!tries_in(&s, SETUP_REJOIN_MS), "tried after setup closed");
+}
+
 static void test_pauses(void)
 {
     const uint32_t want[] = { 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 300000, 300000 };
@@ -278,7 +354,8 @@ static void test_nothing_secret_in_the_log(void)
     if (!net || !page) return;
     CHECK(count(net, "ESP_LOG") - count(net, "ESP_LOG_NONE") == 1, "net.c logs outside say()");
     CHECK(count(page, "ESP_LOG") == 0, "setup_page.c logs");
-    CHECK(count(net, "printf(") == count(net, "snprintf(") && count(page, "printf(") == 0, "printed to the console");
+    CHECK(count(net, "printf(") == count(net, "snprintf(") && count(page, "printf(") == count(page, "snprintf("),
+          "printed to the console");
     for (const char *p = net; (p = strstr(p, "say(")) != NULL; p += 4) {
         const char *arg = p + 4;
         CHECK(*arg == '"' || !strncmp(arg, "line)", 5) || !strncmp(arg, "words)", 6) || !strncmp(arg, "const char", 10)
@@ -293,6 +370,50 @@ static void test_nothing_secret_in_the_log(void)
           "the radio's own log is not switched off");
 }
 
+static void test_weather(void)
+{
+    static const char SHEET[] = "brick-weather 1 1000000\n30 24 clear\n3 -7 snow\r\n31 x rain\n32 100 rain\n"
+                                "33 12 hail\n34 12 rain extra\n\nrubbish\n35 0 fog\n36 41 clouds\n37 30 storm";
+    const size_t len = sizeof SHEET - 1;
+    weather_t sky = WX_CLEAR;
+    int8_t temp = 0;
+    CHECK(weather_made(SHEET, len) == 1000000, "when it was made");
+    CHECK(weather_read(SHEET, len, 30, 1000000, &sky, &temp) && sky == WX_CLEAR && temp == 24, "city 30");
+    CHECK(weather_read(SHEET, len, 3, 1000000, &sky, &temp) && sky == WX_SNOW && temp == -7, "city 3, not 30 or 33");
+    CHECK(weather_read(SHEET, len, 35, 1000000, &sky, &temp) && sky == WX_FOG && temp == 0, "after bad lines");
+    CHECK(weather_read(SHEET, len, 36, 1000000, &sky, &temp) && sky == WX_CLOUDS && temp == 41, "clouds");
+    CHECK(weather_read(SHEET, len, 37, 1000000, &sky, &temp) && sky == WX_STORM, "a last line with no end");
+    for (int city = 31; city <= 34; city++)
+        CHECK(!weather_read(SHEET, len, city, 1000000, &sky, &temp), "the bad line of city %d was read", city);
+    CHECK(!weather_read(SHEET, len, 38, 1000000, &sky, &temp), "a city that is not there");
+    CHECK(!weather_read(SHEET, len, 0, 1000000, &sky, &temp), "no city");
+    CHECK(weather_read(SHEET, len, 30, 1000000 + 9 * 60 * 60, &sky, &temp), "nine hours old is still weather");
+    CHECK(!weather_read(SHEET, len, 30, 1000000 + 9 * 60 * 60 + 1, &sky, &temp), "a second older is not");
+    CHECK(weather_wait_ms(0) == 60 * 60 * 1000, "never sooner than an hour");
+    CHECK(weather_wait_ms(10 * 60 * 1000 - 1) == 70 * 60 * 1000 - 1, "nor later than seventy minutes");
+    for (uint32_t r = 0, x = 1; r < 1000; r++, x = x * 1664525u + 1013904223u)
+        CHECK(weather_wait_ms(x) >= 3600000u && weather_wait_ms(x) < 4200000u, "a wait out of range");
+    CHECK(weather_read(SHEET, len, 30, 1000000 - 600, &sky, &temp), "a clock a little behind");
+    CHECK(!weather_read(SHEET, len, 30, 1000000 - 7200, &sky, &temp), "a sheet from the future");
+    static const char *const not_one[] = { "", "brick-weather 2 1000000\n30 24 clear", "<html>", "brick-weather 1 \n",
+                                           "brick-weather 1 10x\n30 24 clear" };
+    for (size_t i = 0; i < sizeof not_one / sizeof *not_one; i++)
+        CHECK(!weather_made(not_one[i], strlen(not_one[i])), "taken for a sheet: %s", not_one[i]);
+    CHECK(!weather_made(SHEET, WEATHER_SHEET_MAX + 1) && !weather_made(NULL, 100), "too long, or nothing");
+
+    /* noise: nothing may run over (checked with the address checker) */
+    uint32_t r = 99;
+    for (int i = 0; i < 20000; i++) {
+        r = r * 1664525u + 1013904223u;
+        const size_t cut = (r >> 8) % len;
+        char *copy = malloc(cut + 1);
+        memcpy(copy, SHEET, cut);
+        if (cut) copy[(r >> 3) % cut] = (char)(r >> 24);
+        weather_read(copy, cut, 30, 1000000, &sky, &temp);
+        free(copy);
+    }
+}
+
 static bool form_ok(const char *body, wifi_creds_t *c) { return portal_form(body, strlen(body), c) == NULL; }
 
 static void test_form(void)
@@ -305,6 +426,18 @@ static void test_form(void)
     CHECK(form_ok("ssid=%D8%A8%D9%8A%D8%AA&pass=12345678", &c) && !strcmp(c.ssid, "\xd8\xa8\xd9\x8a\xd8\xaa"),
           "an Arabic name");
     CHECK(form_ok("ssid=a&tz=%3Cscript%3E&off=99999", &c) && !c.zone[0] && !c.offset_min, "rubbish zone kept");
+    const int london = city_of_zone("Europe/London");
+    char with_city[64];
+    snprintf(with_city, sizeof with_city, "ssid=a&city=%d", london);
+    CHECK(form_ok(with_city, &c) && c.city == london, "the chosen city was not read: %d", c.city);
+    static const char *const no_city[] = { "ssid=a", "ssid=a&city=", "ssid=a&city=0", "ssid=a&city=9999",
+                                           "ssid=a&city=3x", "ssid=a&city=-3" };
+    for (size_t i = 0; i < sizeof no_city / sizeof *no_city; i++)
+        CHECK(form_ok(no_city[i], &c) && !c.city, "%s gave city %d", no_city[i], c.city);
+
+    CHECK(form_ok("ssid=a&id=4294967295", &c) && c.who == 4294967295u, "the page's number: %u", (unsigned)c.who);
+    CHECK(form_ok("ssid=a", &c) && !c.who && form_ok("ssid=a&id=4294967296", &c) && !c.who
+          && form_ok("ssid=a&id=12x", &c) && !c.who, "a number that is none was kept");
 
     char body[1200];
     snprintf(body, sizeof body, "ssid=%.*s&pass=12345678", 32, "abcdefghijklmnopqrstuvwxyz0123456789");
@@ -425,6 +558,30 @@ static void test_names_and_routes(void)
     CHECK(portal_route("/", false) == ROUTE_PAGE && portal_route("/?x=1", false) == ROUTE_PAGE
           && portal_route("/networks", false) == ROUTE_NETWORKS && portal_route("/status?t=2", false) == ROUTE_STATUS
           && portal_route("/connect", true) == ROUTE_CONNECT && portal_route("/scan", true) == ROUTE_SCAN, "routes");
+    CHECK(portal_route("/cities?tz=Asia%2FKuwait", false) == ROUTE_CITIES, "the city list's address");
+    char zone[41];
+    portal_query_zone("/cities?tz=America%2FNew_York", zone, sizeof zone);
+    CHECK(!strcmp(zone, "America/New_York"), "zone from the address: %s", zone);
+    portal_query_zone("/cities?tz=GMT%2B3&x=1", zone, sizeof zone);
+    CHECK(!strcmp(zone, "GMT+3") || !strcmp(zone, "GMT 3") || !zone[0], "a plus in the zone: %s", zone);
+    static const char *const no_zone[] = { "/cities", "/cities?", "/cities?x=1", "/cities?tz=", "/cities?tz=%3Cb%3E",
+                                           "/cities?tz=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
+    for (size_t i = 0; i < sizeof no_zone / sizeof *no_zone; i++) {
+        portal_query_zone(no_zone[i], zone, sizeof zone);
+        CHECK(!zone[0], "%s gave a zone %s", no_zone[i], zone);
+    }
+    static char list[16 * 1024];
+    const int london = city_of_zone("Europe/London");
+    const size_t got = portal_cities_json(london, london, list, sizeof list);
+    char mine[32];
+    snprintf(mine, sizeof mine, "{\"mine\":%d,\"zone\":%d,", london, london);
+    CHECK(got == strlen(list) && got > 5000 && !strncmp(list, mine, strlen(mine)) && !strcmp(list + got - 3, "]]}"),
+          "the city list: %zu bytes, %.40s", got, list);
+    CHECK(strstr(list, "\"Kuwait City\",0,0]") && !strchr(list, '\\'), "the city list's names");
+    CHECK(strstr(list, "\"Abidjan\",9,0]") && strstr(list, "\"Tokyo\",8,"), "what a city's picture is");
+    CHECK(!portal_cities_json(london, london, list, 200), "a list that does not fit was sent");
+    CHECK(portal_cities_json(9999, 9999, list, sizeof list) && !strncmp(list, "{\"mine\":0,\"zone\":0,", 19),
+          "an unknown city chosen");
     CHECK(portal_route("/connect", false) == ROUTE_REDIRECT && portal_route("/", true) == ROUTE_REDIRECT, "wrong method");
 
     CHECK(portal_header_exact("http://192.168.4.1", "http://192.168.4.1"), "our own page refused");
@@ -539,8 +696,8 @@ static void tap(world_t *w, float x, float y)
 static world_t fresh(void)
 {
     world_t w;
-    world_init(&w, SCENE_NIGHT, 0, 3);
-    render_init(&ren, fb, bg, pc_load_scene);
+    world_init(&w, 0, 3);
+    render_init(&ren, fb, bg);
     frame(&w);
     return w;
 }
@@ -572,6 +729,26 @@ static void check_code(void)
     CHECK(!wrong, "%d squares of the code are wrong", wrong);
 }
 
+/* a code the board made off the drawing is shown pixel for pixel as the screen's own would be */
+static void check_code_from_board(const netview_t *v)
+{
+    static uint8_t made[NET_QR_BYTES], scratch[NET_QR_BYTES];
+    static uint16_t own[SCREEN_PX * SCREEN_PX];
+    CHECK(net_code_make(v->name, v->pass, made, scratch), "the board's code was not made");
+    for (int board = 0; board < 2; board++) {
+        netview_t with = *v;
+        with.qr = board ? made : NULL;
+        world_t w = fresh();
+        world_set_net(&w, &with);
+        world_go(&w, VIEW_SETUP, SCREEN_C, 20);
+        run_frames(&w, 1);
+        if (!board) memcpy(own, fb, sizeof own);
+    }
+    check_code();
+    CHECK(!memcmp(own, fb, sizeof own), "the board's code shows differently");
+    CHECK(!net_code_make("", "", made, scratch), "a code with no name");
+}
+
 /* only the changed parts are drawn and sent: what that leaves must be what a full drawing gives */
 static void whole(world_t *w, const char *what, int at)
 {
@@ -579,7 +756,7 @@ static void whole(world_t *w, const char *what, int at)
     static render_t full;
     memcpy(was, fb, sizeof was);
     render_frame(&ren, w);
-    render_init(&full, fb2, bg2, pc_load_scene);
+    render_init(&full, fb2, bg2);
     render_frame(&full, w);
     int stale = 0, unsent = 0;
     for (int y = 0; y < SCREEN_PX; y++)
@@ -659,7 +836,7 @@ static void test_screens(void)
     netview_t v = { .time_known = true, .time = "10:45" };
     world_set_net(&w, &v);
     frame(&w);
-    CHECK(ops_of(OP_NETGLYPH) == 5, "no time: %d signs", ops_of(OP_NETGLYPH));
+    CHECK(ops_of(OP_NETGLYPH) == 10, "no time: %d signs", ops_of(OP_NETGLYPH));    /* each with its shadow */
     const int rects = ops_of(OP_RECT);
     v.missing = true;
     world_set_net(&w, &v);
@@ -696,6 +873,13 @@ static void test_screens(void)
     run_frames(&w, .6f);
     CHECK(ops_of(OP_QR) == 1, "no code on the screen");
     check_code();
+    {
+        const world_t kept = w;
+        check_code_from_board(&v);
+        w = kept;                   /* the renderer starts afresh with it below */
+        render_init(&ren, fb, bg);
+        frame(&w);
+    }
     for (int stage = SETUP_STARTING; stage <= SETUP_FAILED; stage++)
         for (int fail = 0; fail <= FAIL_OTHER; fail++)
             for (int flags = 0; flags < 8; flags++) {
@@ -794,9 +978,11 @@ int main(void)
     test_it_works();
     test_it_fails();
     test_waiting();
+    test_remembered();
     test_pauses();
     test_nothing_secret_in_the_log();
     test_form();
+    test_weather();
     test_networks();
     test_names_and_routes();
     test_clock();

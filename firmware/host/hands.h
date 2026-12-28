@@ -7,9 +7,30 @@
 #include <math.h>
 #include <string.h>
 
+#include "life.h"
 #include "world.h"
 
 typedef void (*hand_t)(world_t *w, int f);
+
+/* What home has outside: nothing known yet, or a place, a moment and its weather. */
+enum { SKY_NONE, SKY_NIGHT, SKY_RAIN, SKY_SNOW, SKY_STORM, SKY_PARTY, SKY_NOON };
+
+static inline void set_sky(world_t *w, int sky)
+{
+    static const struct { place_t place; int16_t offset; int64_t utc; weather_t weather; int8_t temp; } AT[] = {
+        [SKY_NIGHT] = { { 29.38f, 47.99f, LAND_KUWAIT, GROUND_SEA, 1 }, 180, 1798147800, WX_CLEAR, 17 },
+        [SKY_RAIN] = { { 51.5f, -0.13f, LAND_LONDON, GROUND_GRASS, 0 }, 0, 1798124400, WX_RAIN, 8 },
+        [SKY_SNOW] = { { 40.71f, -74.0f, LAND_NEWYORK, GROUND_SEA, 0 }, -300, 1798146000, WX_SNOW, -3 },
+        [SKY_STORM] = { { 25.2f, 55.27f, LAND_DUBAI, GROUND_SEA, 1 }, 240, 1798140000, WX_STORM, 21 },
+        [SKY_PARTY] = { { 48.85f, 2.35f, LAND_PARIS, GROUND_GRASS, 0 }, 60, 1798758000, WX_CLEAR, 4 },
+        [SKY_NOON] = { { 30.04f, 31.24f, LAND_CAIRO, GROUND_SAND, 1 }, 120, 1798106400, WX_CLEAR, 38 },
+    };
+    if (!sky) return;
+    const outside_t o = { .time_known = true, .utc = AT[sky].utc, .offset_min = AT[sky].offset,
+                          .place = AT[sky].place, .weather_known = true, .weather = AT[sky].weather,
+                          .temp = AT[sky].temp };
+    world_set_outside(w, &o);
+}
 
 static inline void stroke(world_t *w, int f, float cx, float cy, float rx, float ry, int every, int down)
 {
@@ -103,6 +124,12 @@ static inline void bubble_hand(world_t *w, int f) { stroke(w, f, 233, 233, 120, 
 static inline void controls_hand(world_t *w, int f) { stroke(w, f, 60, 233, 0, 90, 120, 60); }
 
 /* what the board says about Wi-Fi: nothing, the time on home, or setup open with its code */
+/* The sky changes under it every two seconds: the still picture is made again while home goes on. */
+static inline void repaint_hand(world_t *w, int f)
+{
+    if (f % 120 == 5) set_sky(w, f % 240 == 5 ? SKY_SNOW : SKY_NOON);
+}
+
 static inline void net_state(world_t *w, view_t view, bool clock)
 {
     netview_t v = { 0 };

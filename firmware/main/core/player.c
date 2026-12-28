@@ -6,6 +6,7 @@
 #define MINIMP3_ONLY_MP3
 #define MINIMP3_NO_SIMD
 #include "minimp3.h"
+#include "resample.h"
 #include "sound.h"
 
 #define IN_SIZE 8192            /* compressed bytes waiting to be decoded */
@@ -30,8 +31,7 @@ struct player {
     bool at_end, first;
     uint32_t skip, junk, made;
 
-    int in_hz;
-    float x[4], t;              /* the last four samples and the place between them, for changing rate */
+    resample_t change;          /* to the mixer's rate */
 
     mp3dec_t dec;
     uint8_t in[IN_SIZE];
@@ -87,41 +87,7 @@ static void start_song(player_t *p)
     p->at_end = false;
     p->first = true;
     p->skip = p->junk = p->made = 0;
-    p->in_hz = 0;
-}
-
-static int16_t clip16(float v)
-{
-    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : lrintf(v));
-}
-
-/* One decoded frame to the mixer's rate, one channel. Returns the number of samples in out. */
-static int convert(player_t *p, int samples, int channels, int hz)
-{
-    if (hz != p->in_hz) {
-        p->in_hz = hz;
-        p->x[0] = p->x[1] = p->x[2] = p->x[3] = 0;
-        p->t = 0;
-    }
-    const float step = (float)hz / (float)p->rate;
-    int n = 0;
-    for (int i = 0; i < samples; i++) {
-        const int mono = channels == 2 ? (p->pcm[2 * i] + p->pcm[2 * i + 1]) / 2 : p->pcm[i];
-        if (hz == p->rate) {
-            p->out[n++] = (int16_t)mono;
-            continue;
-        }
-        float *x = p->x;
-        x[0] = x[1], x[1] = x[2], x[2] = x[3], x[3] = (float)mono;
-        while (p->t < 1 && n < OUT_SIZE) {      /* a smooth curve through the four samples */
-            const float c1 = .5f * (x[2] - x[0]), c2 = x[0] - 2.5f * x[1] + 2 * x[2] - .5f * x[3],
-                        c3 = .5f * (x[3] - x[0]) + 1.5f * (x[1] - x[2]);
-            p->out[n++] = clip16(((c3 * p->t + c2) * p->t + c1) * p->t + x[1]);
-            p->t += step;
-        }
-        p->t -= 1;
-    }
-    return n;
+    p->change = (resample_t){ 0 };
 }
 
 static player_work_t finish(player_t *p)
@@ -190,7 +156,7 @@ static player_work_t play(player_t *p)
     }
     p->junk = 0;
     p->failed_in_row = 0;
-    const int n = convert(p, samples, info.channels, info.hz);
+    const int n = resample(&p->change, p->pcm, samples, info.channels, info.hz, p->rate, p->out, OUT_SIZE);
     p->made += (uint32_t)n;
     sound_stream_write(p->song, p->out, n);
     return PLAYER_DECODED;

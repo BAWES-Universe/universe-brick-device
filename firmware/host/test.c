@@ -10,7 +10,37 @@
 #include "render_int.h"
 #include "sound.h"
 #include "screen.h"
+#include "keep.h"
+#include "touch_latch.h"
 #include "world.h"
+#include "carry.h"
+#include "city.h"
+#include "restarts.h"
+#include "setup.h"
+#include "weather.h"
+#include "life.h"
+
+/* Skies for the tests: 0 the time not known, 1 a Kuwait night, 2 rain in London, 3 snow in New York. */
+static void sky_of(world_t *w, int k)
+{
+    outside_t o = { .time_known = k > 0, .utc = 1798147800, .offset_min = 180,
+                    .place = { 29.38f, 47.99f, LAND_KUWAIT, GROUND_SEA, 1 }, .weather_known = true, .temp = 17 };
+    if (k == 2) o.utc = 1798124400, o.offset_min = 0, o.place = (place_t){ 51.5f, -.13f, LAND_LONDON, GROUND_GRASS, 0 }, o.weather = WX_RAIN, o.temp = 8;
+    if (k == 3) o.utc = 1798146000, o.offset_min = -300, o.place = (place_t){ 40.71f, -74.0f, LAND_NEWYORK, GROUND_SEA, 0 }, o.weather = WX_SNOW, o.temp = -3;
+    world_set_outside(w, &o);
+}
+
+/* any of those skies, at any hour, with any weather */
+static void some_sky(world_t *w)
+{
+    sky_of(w, rand() % 4);
+    if (!w->living.outside.time_known) return;
+    outside_t o = w->living.outside;
+    o.utc += rand() % 90000;
+    o.weather = (uint8_t)(rand() % 6);
+    o.temp = (int8_t)(rand() % 60 - 10);
+    world_set_outside(w, &o);
+}
 
 static int failures, checks;
 #define CHECK(cond, ...)                                    \
@@ -62,7 +92,7 @@ static void test_returns_home(void)
 {
     for (int k = 0; k < 200; k++) {
         world_t w;
-        world_init(&w, SCENE_SUNSET, 0, 1 + k);
+        world_init(&w, 0, 1 + k);
         w.b.x = frand(150, 320);
         w.b.y = frand(230, 360);
         w.b.vx = frand(-1700, 1700);
@@ -77,7 +107,7 @@ static void test_returns_home(void)
 static void test_stays_in_circle(void)
 {
     world_t w;
-    world_init(&w, SCENE_SUNSET, 0, 7);
+    world_init(&w, 0, 7);
     float worst = 0;
     double t = 0;
     for (int i = 0; i < 40000; i++) {
@@ -106,7 +136,7 @@ static void test_odd_frame_times(void)
 {
     const float dts[] = { 0, -1, 1e-9f, 1.0f, 30.0f, INFINITY, NAN, .016f };
     world_t w;
-    world_init(&w, SCENE_RAIN, 3, 9);
+    world_init(&w, 3, 9);
     w.b.vx = 1500;
     w.b.free = true;
     for (int i = 0; i < 4000; i++) world_step(&w, dts[i % 8]);
@@ -123,7 +153,7 @@ static void test_gestures(void)
     double t;
 
     /* tap: a poke */
-    world_init(&w, SCENE_SUNSET, 0, 3);
+    world_init(&w, 0, 3);
     world_touch_down(&w, 250, 260, 1.0);
     world_step(&w, .016f);
     world_touch_up(&w, 1.1);
@@ -131,7 +161,7 @@ static void test_gestures(void)
     CHECK(!w.b.held && !w.b.free, "poke picked it up");
 
     /* slow stroke: petting, hearts, not picked up */
-    world_init(&w, SCENE_SUNSET, 0, 3);
+    world_init(&w, 0, 3);
     world_touch_down(&w, 180, 240, 0);
     t = 0;
     for (int i = 0; i < 4; i++) {
@@ -142,7 +172,7 @@ static void test_gestures(void)
     CHECK(w.b.tk < .5f && !w.b.held, "stroke read as tickle or pick up (tk %.2f)", w.b.tk);
 
     /* fast back and forth: tickle */
-    world_init(&w, SCENE_SUNSET, 0, 3);
+    world_init(&w, 0, 3);
     world_touch_down(&w, 190, 240, 0);
     t = 0;
     for (int i = 0; i < 6; i++) {
@@ -152,36 +182,38 @@ static void test_gestures(void)
     CHECK(w.b.tk > .5f && (w.pose.face == FACE_JOY || w.pose.face == FACE_LAUGH), "tickle: tk %.2f face %d", w.b.tk, w.pose.face);
     CHECK(!w.b.held, "tickle picked it up");
 
-    /* drag off itself and let go while moving: fling */
-    world_init(&w, SCENE_SUNSET, 0, 3);
+    /* one straight drag off itself picks it up; let go while moving fast: fling */
+    world_init(&w, 0, 3);
     world_touch_down(&w, 233, 260, 0);
-    t = drag(&w, 233, 260, 120, 200, .3f, 0);
+    t = drag(&w, 233, 260, 40, 180, .6f, 0);
     CHECK(w.b.held, "not picked up");
-    t = drag(&w, 120, 200, 380, 200, .12f, t);
+    t = drag(&w, 40, 180, 380, 180, .2f, t);
     world_touch_up(&w, t + .016);
     CHECK(!w.b.held && w.b.free && w.b.vx > 500, "fling: free %d vx %.0f", w.b.free, w.b.vx);
     run(&w, 12, .016f);
     CHECK(!w.b.free && fabsf(w.b.x - HOME_X) < 2, "did not come home after a fling");
 
     /* the waiting face while held */
-    world_init(&w, SCENE_SUNSET, 0, 3);
+    world_init(&w, 0, 3);
     world_touch_down(&w, 233, 240, 0);
     t = drag(&w, 233, 240, 233, 80, .1f, 0);
+    run(&w, .4f, .016f);        /* an expression lasts a moment before the next */
     CHECK(w.b.held && w.pose.face == FACE_WAIT, "held face %d", w.pose.face);
 
     /* held still before letting go: no fling */
-    world_init(&w, SCENE_SUNSET, 0, 3);
+    world_init(&w, 0, 3);
     world_touch_down(&w, 233, 260, 0);
-    t = drag(&w, 233, 260, 330, 120, .3f, 0);
+    t = drag(&w, 233, 260, 330, 40, .5f, 0);
+    CHECK(w.b.held, "not picked up");
     world_touch_up(&w, t + .3);
-    CHECK(w.b.vx == 0 && w.b.vy == 0, "flung although the finger had stopped");
+    CHECK(!w.b.free && w.b.vx == 0 && w.b.vy == 0, "flung although the finger had stopped");
 
     /* swipes that start beside the Brick: with no link, sideways changes nothing */
-    world_init(&w, SCENE_SUNSET, 2, 3);
+    world_init(&w, 2, 3);
     world_touch_down(&w, 340, 100, 0);
     t = drag(&w, 340, 100, 120, 110, .2f, 0);
     world_touch_up(&w, t);
-    CHECK(w.scene == SCENE_SUNSET && w.color == 2 && w.view == VIEW_HOME, "swipe left with no link");
+    CHECK(w.color == 2 && w.view == VIEW_HOME, "swipe left with no link");
     /* linked, it brings the next Brick, round and round */
     linkview_t three = { .linked = true, .online = true, .n = 3 };
     three.brick[0].color = 5, three.brick[1].color = 8, three.brick[2].color = 1;
@@ -193,7 +225,7 @@ static void test_gestures(void)
         world_touch_down(&w, 340, 100, 0);
         t = drag(&w, 340, 100, 120, 110, .2f, 0);
         world_touch_up(&w, t);
-        CHECK(w.color == after[i] && w.scene == SCENE_SUNSET, "swipe left %d: colour %d", i, w.color);
+        CHECK(w.color == after[i] && w.view == VIEW_HOME, "swipe left %d: colour %d", i, w.color);
         world_set_link(&w, &three);     /* what the board said before it heard of the swipe */
         CHECK(w.color == after[i], "an old word from the board undid the swipe");
         CHECK(world_take_link_request(&w, &front) == (LINKREQ_FRONT | LINKREQ_SEEN(three.bricks_rev))
@@ -213,11 +245,10 @@ static void test_gestures(void)
     const linkview_t none = { .lost_rev = 1 };
     world_set_link(&w, &none);
     CHECK(w.color == 2, "with the link gone the device's own colour is back: %d", w.color);
-    w.scene = SCENE_BLACK;
     world_touch_down(&w, 100, 100, 0);
     t = drag(&w, 100, 100, 110, 340, .2f, 0);
     world_touch_up(&w, t);
-    CHECK(w.view == VIEW_CONTROLS && w.scene == SCENE_BLACK && w.color == 2, "swipe down did not open the controls");
+    CHECK(w.view == VIEW_CONTROLS && w.color == 2, "swipe down did not open the controls");
     world_go(&w, VIEW_HOME, SCREEN_C, SCREEN_C);
     world_touch_down(&w, 90, 380, 0);
     t = drag(&w, 90, 380, 100, 150, .2f, 0);
@@ -239,7 +270,7 @@ static void test_gestures(void)
     press(&w, &bt, .1);
     CHECK(w.view == VIEW_HOME, "button: game -> ring -> home");
     world_shake(&w);
-    CHECK(w.view == VIEW_HOME && w.dizzy > 2, "shake at home did not make it dizzy");
+    CHECK(w.view == VIEW_HOME && w.dizzy > 1.5f, "shake at home did not make it dizzy");
     w.dizzy = 0;
     world_touch_down(&w, 90, 380, 0);
     t = drag(&w, 90, 380, 100, 150, .2f, 0);
@@ -263,7 +294,7 @@ static void press(world_t *w, double *t, double held)
 static void test_button(void)
 {
     world_t w;
-    world_init(&w, SCENE_SUNSET, 0, 3);
+    world_init(&w, 0, 3);
     double t = 0;
     press(&w, &t, .1);           /* already down at start-up: ignored */
     CHECK(w.view == VIEW_HOME, "a button held from start-up acted");
@@ -284,7 +315,7 @@ static void test_button(void)
 
 static void open_game(world_t *w, uint32_t s)
 {
-    world_init(w, SCENE_SUNSET, 0, s);
+    world_init(w, 0, s);
     double t = 0;
     world_button(w, false, t);
     press(w, &t, .1);
@@ -443,7 +474,11 @@ static void test_motion(void)
     motion_init(&m);
     feed(&m, 3, flat, &t);
     CHECK(feed(&m, .4f, tipped, &t) == 0, "a tip read as a shake");
-    CHECK(fabsf(m.tilt_x) > .4f, "a 15 degree tip should show: %.2f", m.tilt_x);
+    CHECK(fabsf(m.tilt_x) < .2f, "lifted off a table quickly, that is no tilt: %.2f", m.tilt_x);
+    feed(&m, 5, in_a_hand, &t);
+    const float level = m.tilt_x;
+    feed(&m, .4f, tipped, &t);
+    CHECK(fabsf(m.tilt_x - level) > .3f, "a tip in the hand should show: %.2f, then %.2f", level, m.tilt_x);
     feed(&m, 40, tipped, &t);
     CHECK(fabsf(m.tilt_x) < .05f, "the new way of holding it should become level: %.2f", m.tilt_x);
     motion_init(&m);
@@ -515,7 +550,7 @@ static void poke_about(world_t *w, double *t)
         else world_touch_down(w, frand(20, 446), frand(20, 446), *t);
     } else if (r < .14f) world_set_tilt(w, frand(-1, 1), frand(-1, 1));
     else if (r < .16f && w->view == VIEW_HOME) w->color = (int)frand(0, BRICK_COLORS - .01f);
-    else if (r < .17f && w->view == VIEW_HOME) w->scene = (scene_t)(int)frand(0, SCENE_COUNT - .01f);
+    else if (r < .17f && w->view == VIEW_HOME) some_sky(w);
     else if (r < .19f && w->view == VIEW_APPS) { float x, y; world_app_spot(VIEW_FLAPPY - VIEW_FIRST_APP, &x, &y); world_touch_down(w, x, y, *t); world_touch_up(w, *t + .05); }
     if (w->p.on) world_touch_move(w, w->p.x + frand(-40, 40), w->p.y + frand(-40, 40), *t);
     if (w->view == VIEW_FLAPPY) autoplay(w);
@@ -541,10 +576,10 @@ static void test_incremental_matches_full(void)
 {
     static uint16_t fb[2][SCREEN_PX * SCREEN_PX], bg[2][SCREEN_PX * SCREEN_PX];
     static render_t part, full;
-    render_init(&part, fb[0], bg[0], pc_load_scene);
-    render_init(&full, fb[1], bg[1], pc_load_scene);
+    render_init(&part, fb[0], bg[0]);
+    render_init(&full, fb[1], bg[1]);
     world_t w;
-    world_init(&w, SCENE_SUNSET, 0, 99);
+    world_init(&w, 0, 99);
     static uint8_t ink[INK_PX * INK_PX];
     memset(ink, 0, sizeof ink);
     world_set_ink(&w, ink);
@@ -568,7 +603,8 @@ static void test_incremental_matches_full(void)
         seen[w.view]++;
         for (int k = 0; k < part.nrects; k++)
             area[w.view] += (double)(part.rects[k].x1 - part.rects[k].x0 + 1) * (part.rects[k].y1 - part.rects[k].y0 + 1);
-        if (i % 7 == 0) {
+        /* (a new sky is painted a part at a time, which test_picture_bands checks) */
+        if (i % 7 == 0 && (w.view != VIEW_HOME || (part.made < 0 && part.have_picture == w.living.picture))) {
             render_reset(&full);
             render_frame(&full, &w);
             /* inside the round glass only: what lies outside it is never drawn again */
@@ -578,7 +614,7 @@ static void test_incremental_matches_full(void)
                 if (fb[0][p] != fb[1][p] && dx * dx + dy * dy <= 235.8f * 235.8f) { n++; at = p; }
             }
             if (n && ++bad < 4) {
-                printf("  differs at frame %d view %d scene %d: %d px, last at %d,%d\n", i, w.view, w.scene, n,
+                printf("  differs at frame %d view %d sky %d: %d px, last at %d,%d\n", i, w.view, w.living.sky.land, n,
                        at % SCREEN_PX, at / SCREEN_PX);
             }
         }
@@ -599,12 +635,15 @@ static void report_redraw(void)
 {
     static uint16_t fb[SCREEN_PX * SCREEN_PX], bg[SCREEN_PX * SCREEN_PX];
     static render_t r;
-    static const char *const name[] = { "home, sunset", "home, night", "home, rain", "home, black", "game" };
+    static const char *const name[] = { "home, no time", "home, night", "home, rain", "home, snow", "game" };
     for (int k = 0; k < 5; k++) {
         world_t w;
-        if (k < 4) world_init(&w, (scene_t)k, 0, 4);
+        if (k < 4) {
+            world_init(&w, 0, 4);
+            sky_of(&w, k);
+        }
         else open_game(&w, 21);
-        render_init(&r, fb, bg, pc_load_scene);
+        render_init(&r, fb, bg);
         if (k == 4) {
             run(&w, .5f, .025f);
             flap(&w);
@@ -658,8 +697,8 @@ static void test_on_lvgl(void)
     static screen_t s;
     static world_t w;
     pc_display_start();
-    world_init(&w, SCENE_SUNSET, 0, 8);
-    render_init(&r, fb, bg, pc_load_scene);
+    world_init(&w, 0, 8);
+    render_init(&r, fb, bg);
     static const screen_board_t glass = { .strip = pc_strip, .send = pc_send };
     screen_start(&s, lv_screen_active(), &w, &r, &glass);
     pc_run(200);
@@ -680,19 +719,19 @@ static void test_on_lvgl(void)
     CHECK(glass_is(fb), "glass differs with a Brick's name");
     for (int i = 0; i <= 10; i++) { pc_finger(380 - i * 26, 100, true); pc_run(17); }
     pc_finger(120, 100, false);  pc_run(200);
-    CHECK(w.color == 5 && w.scene == SCENE_SUNSET, "swipe did not change the Brick (%d)", w.color);
+    CHECK(w.color == 5 && w.view == VIEW_HOME, "swipe did not change the Brick (%d)", w.color);
     CHECK(glass_is(fb), "glass differs after changing Brick");
-    w.scene = SCENE_NIGHT;
+    sky_of(&w, 1);
     pc_run(200);
-    CHECK(glass_is(fb), "glass differs on Night");
+    CHECK(glass_is(fb), "glass differs at night");
 
     /* a piece that does not go out, or no strip to paint in: it all goes again */
     pc_sends_to_fail = 3;
-    w.scene = SCENE_SUNSET;
+    sky_of(&w, 2);
     pc_run(300);
     CHECK(pc_sends_to_fail == 0 && glass_is(fb), "glass differs after pieces did not go out");
     pc_strips_to_fail = 3;
-    w.scene = SCENE_NIGHT;
+    sky_of(&w, 1);
     pc_run(300);
     CHECK(pc_strips_to_fail == 0 && glass_is(fb), "glass differs after no strip came free");
 
@@ -879,13 +918,25 @@ static struct {
     int flushes_at_on, flushes_at_lit;
     bool bad_order;
     int refuse_out, refuse_on;      /* this many wake commands fail first */
+    uint32_t saves, save_ms;        /* writes to flash to be told of */
 } board;
+
+static void board_saves(uint32_t *count, uint32_t *longest_ms)
+{
+    *count = board.saves;
+    *longest_ms = board.save_ms;
+    board.saves = board.save_ms = 0;
+}
+
+static void rig_feed(void);
 
 static void board_input(screen_in_t *in)
 {
+    rig_feed();
     *in = board.in;
     in->seconds = pc_clock() / 1000.0;
     board.in.moved = board.in.shaken = false;      /* these are true once */
+    board.in.lift = 0;
 }
 
 static void board_light(int percent)
@@ -898,7 +949,7 @@ static void board_light(int percent)
     board.light = percent;
 }
 
-static struct { int stuck, menus, visits; char last[80], visit[160]; } said;
+static struct { int stuck, menus, visits, woke; char last[80], visit[256], wake[80]; } said;
 
 static int64_t board_micros(void)
 {
@@ -914,6 +965,10 @@ static void board_note(const char *line)
         snprintf(said.visit, sizeof said.visit, "%s", line);
     }
     said.stuck += !strncmp(line, "power button", 12);
+    if (!strncmp(line, "woke by ", 8)) {
+        said.woke++;
+        snprintf(said.wake, sizeof said.wake, "%s", line);
+    }
     if (!strncmp(line, "menu opened", 11)) {
         said.menus++;
         snprintf(said.last, sizeof said.last, "%s", line);
@@ -950,11 +1005,30 @@ static world_t pw;
 static uint16_t pfb[SCREEN_PX * SCREEN_PX], pbg[SCREEN_PX * SCREEN_PX];
 static render_t pr;
 
+/* what the screens ask of the board's voice */
+static struct {
+    talkask_t last;
+    int quiet, drop, stop, done, listen, send, play;
+    talkview_t view;
+} voice;
+
+static void board_talk(const talkask_t *ask)
+{
+    voice.last = *ask;
+    voice.quiet += !!(ask->bits & TALKDO_QUIET);
+    voice.drop += !!(ask->bits & TALKDO_DROP);
+    voice.stop += !!(ask->bits & TALKDO_STOP);
+    voice.done += !!(ask->bits & TALKDO_DONE);
+    voice.listen += !!(ask->bits & TALKDO_LISTEN);
+    voice.send += !!(ask->bits & TALKDO_SEND);
+    voice.play += !!(ask->bits & TALKDO_PLAY);
+}
+
 /* a freshly switched-on device */
 static void power_up(uint32_t seed_value)
 {
     static const screen_board_t hooks = { board_input, board_light, board_panel, board_note, board_micros, pc_strip,
-                                          pc_send };
+                                          pc_send, board_saves, NULL, NULL, board_talk };
     if (ps.timer) {
         lv_timer_delete(ps.timer);
         lv_obj_delete(ps.touch);
@@ -962,10 +1036,12 @@ static void power_up(uint32_t seed_value)
     pc_finger(0, 0, false);
     pc_run(100);
     memset(&board, 0, sizeof board);
+    memset(&voice, 0, sizeof voice);
+    board.in.talk.view = &voice.view;
     board.on = true;
     board.light = POWER_BRIGHT;
-    world_init(&pw, SCENE_SUNSET, 0, seed_value);
-    render_init(&pr, pfb, pbg, pc_load_scene);
+    world_init(&pw, 0, seed_value);
+    render_init(&pr, pfb, pbg);
     screen_start(&ps, lv_screen_active(), &pw, &pr, &hooks);
     pc_run(200);
 }
@@ -991,6 +1067,22 @@ static void to_sleep(void)
     pc_run(32000);
     CHECK(ps.power.state == POWER_ASLEEP && board.sleeping && board.light == 0, "did not get to sleep (%s)",
           power_name(&ps.power));
+}
+
+/* picked up to look at: the glass ends up facing the person */
+static void lift_it(void)
+{
+    pw.app.ctl.up_votes = FACE_VOTES_MAX;       /* it knows which way is up */
+    board.in.face_z = 1;
+    board.in.moved = true;
+    board.in.lift = 1;
+}
+
+static void glass_tap(int x, int y)
+{
+    pc_finger(x, y, true);
+    pc_run(80);
+    pc_finger(x, y, false);
 }
 
 /* the screen came on properly: waited, drew, then lit */
@@ -1048,24 +1140,30 @@ static void test_power_on_lvgl(void)
     for (int i = 0; i <= 25; i++) { pc_finger(233, 420 - i * 10, true); pc_run(17); }
     pc_finger(233, 170, false);
     pc_run(600);
-    check_woke("swipe up");
-    CHECK(pw.view == VIEW_HOME, "the waking swipe opened the ring");
+    CHECK(ps.power.state == POWER_ASLEEP && board.light == 0, "a swipe over the dark glass lit it");
+    glass_tap(233, 260);
+    pc_run(600);
+    check_woke("tap after a swipe");
+    CHECK(pw.view == VIEW_HOME, "the swipe in the dark opened the ring");
     to_sleep();
     for (int i = 0; i <= 25; i++) { pc_finger(380 - i * 11, 100, true); pc_run(17); }
     pc_finger(105, 100, false);
     pc_run(600);
-    check_woke("swipe sideways");
-    CHECK(pw.scene == SCENE_SUNSET, "the waking swipe changed the scene");
+    CHECK(ps.power.state == POWER_ASLEEP, "a swipe sideways lit it");
+    glass_tap(233, 260);
+    pc_run(600);
+    check_woke("tap after a swipe sideways");
+    CHECK(pw.view == VIEW_HOME, "the swipe in the dark went somewhere");
 
     /* a finger that stays down on the Brick after waking does nothing until it lifts */
     to_sleep();
     pc_finger(233, 260, true);
     pc_run(1500);
     for (int i = 0; i < 30; i++) { pc_finger(233 + (i % 2) * 70, 260, true); pc_run(40); }
-    CHECK(!pw.b.held && pw.b.tk == 0 && pw.b.pet == 0, "the waking finger petted, tickled or lifted it");
+    CHECK(ps.power.state == POWER_ASLEEP, "a finger resting and sliding lit it");
     pc_finger(233, 260, false);
-    pc_run(100);
-    check_woke("held finger");
+    pc_run(600);
+    CHECK(ps.power.state == POWER_ASLEEP, "lifting a long-held finger lit it");
 
     /* BOOT: the press that wakes does not open the ring; the next one does */
     to_sleep();
@@ -1094,6 +1192,9 @@ static void test_power_on_lvgl(void)
     to_sleep();
     board.in.moved = true;
     pc_run(600);
+    CHECK(ps.power.state == POWER_ASLEEP, "movement alone lit it");
+    lift_it();
+    pc_run(600);
     check_woke("picked up");
     CHECK(board.on_at - board.out_at >= 130 && board.lit_at >= board.on_at, "waited %u ms",
           (unsigned)(board.on_at - board.out_at));
@@ -1102,7 +1203,11 @@ static void test_power_on_lvgl(void)
     to_sleep();
     board.in.shaken = true;
     pc_run(600);
-    check_woke("shaken");
+    CHECK(ps.power.state == POWER_ASLEEP, "a shake alone lit it");
+    lift_it();
+    board.in.shaken = true;
+    pc_run(600);
+    check_woke("shaken and lifted");
     CHECK(pw.dizzy == 0, "woke up dizzy");
 
     /* movement keeps it awake; the picture shifts now and then */
@@ -1120,12 +1225,15 @@ static void test_power_on_lvgl(void)
     CHECK(ps.power.state == POWER_AWAKE, "a resting finger let it dim early");
     pc_run(33000);
     CHECK(ps.power.state == POWER_ASLEEP, "a stuck finger kept it on (%s)", power_name(&ps.power));
-    pc_finger(120, 120, true);      /* the chip still says "down", somewhere else: someone is there */
+    pc_finger(120, 120, true);      /* the chip still says "down", somewhere else: not a tap */
     pc_run(600);
-    check_woke("new place under a stuck finger");
-    CHECK(!pw.b.held && pw.view == VIEW_HOME, "it did something");
+    CHECK(ps.power.state == POWER_ASLEEP, "a sliding finger lit it");
     pc_finger(120, 120, false);
     pc_run(100);
+    glass_tap(233, 260);
+    pc_run(600);
+    check_woke("tap after a stuck finger");
+    CHECK(!pw.b.held && pw.view == VIEW_HOME, "it did something");
 
     /* wake while dimmed: no screen command, and the touch does nothing else */
     power_up(32);
@@ -1139,6 +1247,7 @@ static void test_power_on_lvgl(void)
     /* wake while fading out */
     power_up(33);
     for (int i = 0; i < 40000 && ps.power.state != POWER_FADING; i += 5) pc_run(5);
+    board.in.face_z = 1;        /* in a hand, the glass up */
     board.in.moved = true;
     pc_run(100);
     CHECK(ps.power.state == POWER_AWAKE && board.light == POWER_BRIGHT && board.sleeps == 0, "fade wake");
@@ -1170,6 +1279,7 @@ static void test_power_on_lvgl(void)
     /* the millisecond clock wrapping round, 10 s into being idle */
     power_up(37);
     pc_jump(UINT32_MAX - 10000 - pc_clock());
+    board.in.face_z = 1;        /* in a hand */
     board.in.moved = true;
     pc_run(100);
     board.in.moved = true;
@@ -1181,7 +1291,7 @@ static void test_power_on_lvgl(void)
     pc_run(1500);
     CHECK(ps.power.state == POWER_DIMMED, "wrap: did not dim on time (%s)", power_name(&ps.power));
     to_sleep();
-    board.in.moved = true;
+    lift_it();
     pc_run(600);
     check_woke("after the wrap");
 
@@ -1236,6 +1346,362 @@ static void test_power_key(void)
     CHECK(power_key(&k, 16, false) == KEY_NOTHING, "a stuck pin was listened to again");
 }
 
+/* ------------------------------------------------------------ hold to talk */
+
+static void linked_brick(uint32_t seed_value)
+{
+    power_up(seed_value);
+    pw.net.v.saved = true;
+    pw.link.v.linked = true;
+    board.in.face_z = 1;
+}
+
+static void boot(bool down, uint32_t ms)
+{
+    board.in.button = down;
+    pc_run(ms);
+}
+
+/* a hold of this long, the microphones answering as the board's do */
+static void say_something(uint32_t ms)
+{
+    boot(true, 500);
+    board.in.talk.take = voice.last.take;
+    board.in.talk.mic = TALKMIC_ON;
+    board.in.talk.level = 200;
+    boot(true, ms - 500);
+    boot(false, 100);
+}
+
+/* the board took the recording as turn `id`, and the link says where it has got to */
+static void turn_is(uint16_t id, int stage)
+{
+    board.in.talk.take = voice.last.take;
+    board.in.talk.taken = TALKTAKE_SENT;
+    board.in.talk.turn = id;
+    voice.view.id = id;
+    voice.view.stage = (uint8_t)stage;
+    voice.view.rev++;
+}
+
+static void answer_with(const char *caption, bool sound)
+{
+    voice.view.stage = TALKV_ANSWER;
+    voice.view.caption_shown = true;
+    snprintf(voice.view.caption, sizeof voice.view.caption, "%s", caption);
+    voice.view.sound_wanted = voice.view.sound_ready = sound;
+    voice.view.rev++;
+}
+
+static void short_press(void)
+{
+    boot(true, 100);
+    boot(false, 500);
+}
+
+/* some of the picture is not black */
+static bool something_shown(int y0, int y1)
+{
+    for (int y = y0; y < y1; y++)
+        for (int x = 0; x < SCREEN_PX; x++)
+            if (pfb[y * SCREEN_PX + x]) return true;
+    return false;
+}
+
+/* what had not reached the board yet is not started once it has been called off */
+static void test_talk_calls_off(void)
+{
+    static world_t w;
+    talkask_t ask;
+    world_init(&w, 0, 7);
+    w.net.v.saved = w.link.v.linked = true;
+
+    w.talk.stage = TALKUI_WAIT;
+    w.talk.ask = TALKDO_SEND;
+    world_talk_off(&w);
+    world_take_talk(&w, &ask);
+    CHECK(ask.bits == (TALKDO_DROP | TALKDO_STOP), "called off as it was sent: %d", ask.bits);
+
+    w.talk.stage = TALKUI_ANSWER;
+    w.talk.ask = TALKDO_PLAY;
+    world_talk_off(&w);
+    world_take_talk(&w, &ask);
+    CHECK(ask.bits == (TALKDO_QUIET | TALKDO_DONE), "called off as it was to play: %d", ask.bits);
+
+    w.talk.stage = TALKUI_OFF;
+    w.talk.take = UINT16_MAX;
+    talkui_hold(&w, 0);
+    CHECK(w.talk.take == 1, "a hold numbered %d", w.talk.take);
+    world_take_talk(&w, &ask);
+
+    /* the answer is taken away, as when the link is ended from a phone: the voice stops with it */
+    w.talk.stage = TALKUI_ANSWER;
+    const talkin_t gone = { 0 };
+    world_set_talk(&w, &gone);
+    world_take_talk(&w, &ask);
+    CHECK(w.talk.stage == TALKUI_OFF && (ask.bits & TALKDO_QUIET), "the voice went on: %d", ask.bits);
+
+    /* and an answer never said to have played out is quieted as the screen gives up on it */
+    static const talkview_t heard = { .id = 5, .stage = TALKV_ANSWER, .sound_ready = true };
+    w.talk.stage = TALKUI_ANSWER;
+    w.talk.turn = 5;
+    w.talk.played_asked = true;
+    w.talk.began = w.now - 101;
+    const talkin_t still = { .view = &heard };
+    world_set_talk(&w, &still);
+    world_take_talk(&w, &ask);
+    CHECK((ask.bits & (TALKDO_QUIET | TALKDO_DONE)) == (TALKDO_QUIET | TALKDO_DONE), "left playing: %d", ask.bits);
+}
+
+/* a caption far longer than a screen keeps to its width to the very end */
+static void test_long_caption(void)
+{
+    static char wide[TALK_CAPTION_ROOM];
+    memset(wide, 'W', sizeof wide - 1);
+    linked_brick(73);
+    say_something(1500);
+    turn_is(3, TALKV_THINKING);
+    pc_run(300);
+    answer_with(wide, true);
+    board.in.talk.progress = 1000;
+    pc_run(600);
+    int outside = 0, inside = 0;
+    for (int y = 214; y < 330; y++)
+        for (int x = 0; x < SCREEN_PX; x++) {
+            if (!pfb[y * SCREEN_PX + x]) continue;
+            if (x < 50 || x >= SCREEN_PX - 50) outside++;
+            else inside++;
+        }
+    CHECK(pw.talk.stage == TALKUI_ANSWER && inside && !outside, "the last page: %d inside, %d outside", inside, outside);
+}
+
+static void test_talk_screens(void)
+{
+    /* no Wi-Fi saved: it says so at once, and the microphones stay off */
+    power_up(61);
+    boot(true, 200);
+    CHECK(pw.talk.stage == TALKUI_OFF, "listened after 0.2 s");
+    boot(true, 400);
+    CHECK(pw.talk.stage == TALKUI_SAID && pw.talk.said == SAID_NO_WIFI && !voice.listen, "no Wi-Fi: %d %d", pw.talk.stage,
+          pw.talk.said);
+    boot(false, 200);
+    CHECK(pw.view == VIEW_HOME, "letting go of the hold opened the ring");
+    CHECK(something_shown(270, 310) && glass_matches(), "the notice is not on the glass");
+    short_press();              /* a short press gets rid of the notice and does what it always does */
+    CHECK(pw.talk.stage == TALKUI_OFF && pw.view == VIEW_APPS, "press on a notice: %d, view %d", pw.talk.stage, pw.view);
+
+    power_up(61);
+    pw.net.v.saved = true;
+    boot(true, 600);
+    boot(false, 100);
+    CHECK(pw.talk.stage == TALKUI_SAID && pw.talk.said == SAID_NOT_LINKED && !voice.listen, "not linked: %d", pw.talk.said);
+    pc_run(6000);
+    CHECK(pw.talk.stage == TALKUI_OFF, "the notice stayed");
+
+    /* too short to have said anything */
+    linked_brick(62);
+    boot(true, 500);
+    CHECK(pw.talk.stage == TALKUI_LISTEN && voice.listen == 1 && voice.last.take == 1 && voice.last.open, "not listening");
+    boot(false, 100);
+    CHECK(voice.drop == 1 && !voice.send && pw.talk.said == SAID_HOLD, "a half-second hold was sent");
+
+    /* say something, hear the answer, and be back */
+    linked_brick(63);
+    boot(true, 600);
+    board.in.talk.take = voice.last.take;
+    board.in.talk.mic = TALKMIC_ON;
+    board.in.talk.level = 200;
+    boot(true, 900);
+    CHECK(pw.talk.bars[TALKUI_BARS - 1] == 200, "the bars do not move");
+    CHECK(something_shown(320, 380) && glass_matches(), "Listening is not on the glass");
+    boot(false, 100);
+    CHECK(pw.talk.stage == TALKUI_WAIT && voice.send == 1 && !voice.drop && voice.last.open, "not sent");
+    turn_is(7, TALKV_CONNECTING);
+    pc_run(500);
+    CHECK(pw.talk.stage == TALKUI_WAIT, "connecting left the screen");
+    turn_is(7, TALKV_WORKING);
+    pc_run(9000);
+    CHECK(pw.talk.stage == TALKUI_WAIT && ps.power.state == POWER_AWAKE && glass_matches(), "stopped waiting");
+    answer_with("Kuwait City is warm today, and clear all evening.", true);
+    pc_run(200);
+    CHECK(pw.talk.stage == TALKUI_ANSWER && voice.play == 1, "no answer: %d", pw.talk.stage);
+    board.in.talk.progress = 400;
+    board.in.talk.voice = 180;
+    pc_run(40000);
+    CHECK(pw.talk.stage == TALKUI_ANSWER && ps.power.state == POWER_AWAKE, "a long answer dimmed or ended");
+    CHECK(something_shown(210, 250), "no caption");
+    board.in.talk.played = 7;
+    pc_run(300);
+    CHECK(pw.talk.stage == TALKUI_OFF && voice.done == 1 && !voice.quiet && pw.view == VIEW_HOME, "after playing: %d",
+          pw.talk.stage);
+    CHECK(!voice.last.open && glass_matches(), "still open, or home not redrawn");
+
+    /* without a sound the caption stays long enough to read; something made is said after it */
+    linked_brick(64);
+    say_something(1500);
+    turn_is(3, TALKV_THINKING);
+    pc_run(300);
+    voice.view.made = TALK_MADE_PAGE;
+    answer_with("Here is your page.", false);
+    pc_run(3000);
+    CHECK(pw.talk.stage == TALKUI_ANSWER && !voice.play, "gone before it could be read");
+    pc_run(2000);
+    CHECK(pw.talk.stage == TALKUI_SAID && pw.talk.said == SAID_PAGE && voice.done == 1, "no 'Page ready': %d %d",
+          pw.talk.stage, pw.talk.said);
+    pc_run(9000);
+    CHECK(pw.talk.stage == TALKUI_OFF, "'Page ready' stayed");
+
+    /* a tap stops an answer the moment the finger lands, and does not poke the Brick */
+    linked_brick(65);
+    say_something(1500);
+    turn_is(3, TALKV_THINKING);
+    pc_run(300);
+    answer_with("A long story.", true);
+    pc_run(300);
+    pc_finger(233, 260, true);
+    pc_run(60);
+    CHECK(voice.quiet == 1 && voice.done == 1 && pw.talk.stage == TALKUI_OFF, "the touch did not stop it");
+    pc_finger(233, 260, false);
+    pc_run(300);
+    CHECK(fabsf(pw.b.vx) < 1 && pw.view == VIEW_HOME, "the stopping tap went on to the Brick");
+
+    /* a tap, or a short press, gives up a turn being waited for */
+    linked_brick(66);
+    say_something(1500);
+    turn_is(3, TALKV_THINKING);
+    pc_run(300);
+    pc_finger(233, 260, true);
+    pc_run(60);
+    pc_finger(233, 260, false);
+    pc_run(200);
+    CHECK(voice.stop == 1 && pw.talk.stage == TALKUI_OFF && !voice.last.open, "tap while waiting");
+    say_something(1500);
+    board.in.talk.taken = TALKTAKE_WAIT;
+    short_press();
+    CHECK(voice.stop == 2 && pw.talk.stage == TALKUI_OFF && pw.view == VIEW_HOME, "press while waiting: view %d", pw.view);
+
+    /* a new hold while it answers: it hushes and listens again */
+    linked_brick(67);
+    say_something(1500);
+    turn_is(3, TALKV_THINKING);
+    pc_run(300);
+    answer_with("Once upon a time.", true);
+    pc_run(300);
+    boot(true, 600);
+    CHECK(voice.quiet == 1 && voice.done == 1 && voice.listen == 2 && voice.last.take == 2 && pw.talk.stage == TALKUI_LISTEN,
+          "hold over an answer: %d", pw.talk.stage);
+    boot(false, 100);
+
+    /* what can go wrong says one line */
+    static const struct { int reason, said; } WRONG[] = {
+        { TALK_LIMIT, SAID_LIMIT }, { TALK_NO_HEARING, SAID_NOT_HEARD }, { TALK_OFFLINE, SAID_OFFLINE },
+        { TALK_TOO_LONG, SAID_TOO_LONG }, { TALK_TIMEOUT, SAID_NO_ANSWER },
+    };
+    for (int i = 0; i < 5; i++) {
+        linked_brick(68);
+        say_something(1500);
+        turn_is(4, TALKV_THINKING);
+        pc_run(300);
+        voice.view.reason = (uint8_t)WRONG[i].reason;
+        turn_is(4, TALKV_FAILED);
+        pc_run(300);
+        CHECK(pw.talk.stage == TALKUI_SAID && pw.talk.said == WRONG[i].said && voice.done == 1, "reason %d: %d %d",
+              WRONG[i].reason, pw.talk.stage, pw.talk.said);
+    }
+    linked_brick(69);
+    say_something(1500);
+    board.in.talk.take = voice.last.take;
+    board.in.talk.taken = TALKTAKE_NOTHING;
+    pc_run(200);
+    CHECK(pw.talk.said == SAID_NOT_HEARD, "nothing recorded: %d", pw.talk.said);
+    linked_brick(69);
+    say_something(1500);
+    pc_run(11000);
+    CHECK(pw.talk.stage == TALKUI_SAID && pw.talk.said == SAID_FAILED, "a board that never answers: %d", pw.talk.stage);
+    linked_brick(69);
+    boot(true, 600);
+    board.in.talk.take = voice.last.take;
+    board.in.talk.mic = TALKMIC_FAILED;
+    boot(true, 200);
+    CHECK(pw.talk.said == SAID_MIC && voice.drop == 1, "microphone failed: %d", pw.talk.said);
+    boot(false, 200);
+    CHECK(!voice.send, "sent after the microphone failed");
+
+    /* as long as it gets, then it goes by itself */
+    linked_brick(70);
+    boot(true, 500);                /* (a short one first, so that take is not 1) */
+    boot(false, 100);
+    pc_run(3000);
+    boot(true, 500);
+    board.in.talk.take = voice.last.take;
+    board.in.talk.mic = TALKMIC_ON;
+    boot(true, (uint32_t)(TALKUI_MOST_S * 1000) - 1000);
+    CHECK(pw.talk.stage == TALKUI_LISTEN && ps.power.state == POWER_AWAKE, "stopped early, or dimmed");
+    boot(true, 1500);
+    CHECK(pw.talk.stage == TALKUI_WAIT && voice.send == 1, "did not send at the limit: %d", pw.talk.stage);
+    boot(false, 500);
+    CHECK(voice.send == 1 && voice.listen == 2 && pw.view == VIEW_HOME, "letting go after the limit did something");
+
+    /* in an app the hold talks and the app waits; a short press still belongs to the ring */
+    linked_brick(71);
+    short_press();
+    world_go(&pw, VIEW_CALC, SCREEN_C, SCREEN_C);
+    pc_run(600);
+    say_something(1500);
+    CHECK(pw.view == VIEW_CALC && pw.talk.stage == TALKUI_WAIT, "the hold left the app: view %d", pw.view);
+    turn_is(5, TALKV_THINKING);
+    pc_run(300);
+    answer_with("Done.", false);
+    pc_run(6000);
+    CHECK(pw.talk.stage == TALKUI_OFF && pw.view == VIEW_CALC && glass_matches(), "not back in the app: view %d", pw.view);
+
+    /* asleep: the press that wakes it is already the hold */
+    linked_brick(72);
+    to_sleep();
+    boot(true, 700);
+    CHECK(ps.power.state == POWER_AWAKE && pw.talk.stage == TALKUI_LISTEN && voice.listen == 1, "asleep hold: %d %d",
+          ps.power.state, pw.talk.stage);
+    boot(true, 500);
+    boot(false, 100);
+    CHECK(voice.send == 1 && pw.view == VIEW_HOME, "asleep hold not sent");
+
+    /* the screen may sleep while it works: the turn stays open, and the answer lights it */
+    turn_is(1, TALKV_WORKING);
+    pc_run(32000);
+    CHECK(ps.power.state == POWER_ASLEEP && pw.talk.stage == TALKUI_WAIT && voice.last.open && !voice.stop,
+          "asleep while working: %s, stage %d, open %d", power_name(&ps.power), pw.talk.stage, voice.last.open);
+    answer_with("Finished.", true);
+    pc_run(1500);
+    CHECK(ps.power.state == POWER_AWAKE && board.light == POWER_BRIGHT && pw.talk.stage == TALKUI_ANSWER && voice.play == 1,
+          "the answer did not light it: %s, stage %d", power_name(&ps.power), pw.talk.stage);
+    CHECK(!board.bad_order && glass_matches(), "woke wrongly");
+    board.in.talk.played = 1;
+    pc_run(300);
+
+    /* the power button means off: the turn too */
+    linked_brick(73);
+    say_something(1500);
+    turn_is(3, TALKV_WORKING);
+    pc_run(300);
+    board.in.power_button = true;
+    pc_run(100);
+    board.in.power_button = false;
+    pc_run(1500);
+    CHECK(voice.stop == 1 && pw.talk.stage == TALKUI_OFF && !voice.last.open && ps.power.state == POWER_ASLEEP,
+          "power off while working: %d %s", pw.talk.stage, power_name(&ps.power));
+    linked_brick(73);
+    boot(true, 600);
+    board.in.power_button = true;
+    pc_run(100);
+    board.in.power_button = false;
+    pc_run(1500);
+    CHECK(voice.drop == 1 && !voice.send && ps.power.state == POWER_ASLEEP, "power off while listening: %d %d %s, stage %d",
+          voice.drop, voice.send, power_name(&ps.power), pw.talk.stage);
+    boot(false, 600);
+    CHECK(ps.power.state == POWER_ASLEEP && !voice.send && voice.listen == 1, "letting go of BOOT: %d %d %s", voice.send,
+          voice.listen, power_name(&ps.power));
+}
+
 static void test_power_button(void)
 {
     /* awake: a short press puts it to sleep, on release, by the same fade as turning it over */
@@ -1253,7 +1719,10 @@ static void test_power_button(void)
     pc_run(400);
     board.in.moved = true;
     pc_run(600);
-    check_woke("moved after the quiet 2 s");
+    CHECK(ps.power.state == POWER_ASLEEP && board.wakes == 0, "moving woke what the button put off");
+    press_power(100);
+    pc_run(600);
+    check_woke("button, after moving it");
 
     /* asleep: a short press wakes it and does nothing else */
     world_go(&pw, VIEW_CALC, SCREEN_C, SCREEN_C);
@@ -1285,13 +1754,15 @@ static void test_power_button(void)
     pc_run(600);
     check_woke("moved while the button was still down");
 
-    /* moved awake first, the button pressed while the panel is still starting */
+    /* woken by something else first (put off by the button, movement does not), the power button
+       pressed while the panel is still starting */
     press_power(100);
     pc_run(3000);
     CHECK(ps.power.state == POWER_ASLEEP, "no sleep before the second held press");
-    board.in.moved = true;
+    board.in.button = true;
     pc_run(20);
     CHECK(ps.power.state == POWER_WAKING, "not on its way up: %d", (int)ps.power.state);
+    board.in.button = false;
     press_power(300);
     pc_run(600);
     check_woke("pressed while already on the way up");
@@ -1306,11 +1777,12 @@ static void test_power_button(void)
     check_woke("BOOT just after");
     press_power(100);
     pc_run(800);
-    pc_finger(233, 260, true);
-    pc_run(80);
-    pc_finger(233, 260, false);
+    glass_tap(233, 260);
     pc_run(500);
-    check_woke("touch just after");
+    CHECK(ps.power.state == POWER_ASLEEP, "a tap lit what the button put off");
+    press_power(100);
+    pc_run(600);
+    check_woke("button after a tap");
 
     /* a finger already resting on the glass does not wake it, lifting and touching again does */
     power_up(52);
@@ -1323,11 +1795,12 @@ static void test_power_button(void)
     CHECK(ps.power.state == POWER_ASLEEP, "the resting finger woke it (%s)", power_name(&ps.power));
     pc_finger(250, 280, false);
     pc_run(100);
-    pc_finger(233, 260, true);
-    pc_run(80);
-    pc_finger(233, 260, false);
+    glass_tap(233, 260);
     pc_run(600);
-    check_woke("touched again");
+    CHECK(ps.power.state == POWER_ASLEEP, "touching again lit what the button put off");
+    press_power(100);
+    pc_run(600);
+    check_woke("button, with the finger gone");
 
     /* dim: a short press sleeps; during the fade a second press wakes */
     power_up(53);
@@ -1385,14 +1858,328 @@ static void test_power_button(void)
     pc_run(32000);
     CHECK(ps.power.state == POWER_ASLEEP, "a stuck pin kept it awake (%s)", power_name(&ps.power));
     CHECK(said.stuck == 1, "stuck line written %d times", said.stuck);
-    board.in.moved = true;
+    lift_it();
     pc_run(600);
-    check_woke("moved, with a stuck pin");
+    check_woke("lifted, with a stuck pin");
     board.in.power_button = false;
     pc_run(200);
     press_power(100);
     pc_run(800);
     CHECK(ps.power.state == POWER_AWAKE, "a stuck pin was listened to again");
+}
+
+/* ten minutes in a bag or a hand: shaken, walked with, turned on its face and back */
+static void carried_about(void)
+{
+    const int wakes = board.wakes;
+    for (int i = 0; i < 600; i++) {
+        board.in.moved = true;
+        board.in.shaken = i % 3 == 0;
+        board.in.in_hand = i % 40 < 20;
+        board.in.face_z = i % 50 >= 45 ? -1.0f : 1.0f;      /* five seconds on its face, now and then */
+        pc_run(1000);
+        if (ps.power.state != POWER_ASLEEP) break;
+    }
+    board.in.moved = board.in.shaken = board.in.in_hand = false;
+    board.in.face_z = 1;
+    pc_run(3000);
+    CHECK(ps.power.state == POWER_ASLEEP && board.wakes == wakes && board.light == 0, "lit by being carried (%s)",
+          power_name(&ps.power));
+}
+
+static void put_off(uint32_t seed_value)
+{
+    power_up(seed_value);
+    board.in.face_z = 1;
+    board.in.has_battery = true;
+    board.in.battery = 80;
+    board.in.charge = 0;
+    pw.app.ctl.up_votes = FACE_VOTES_MAX;       /* it knows which way is up */
+    pc_run(200);
+    press_power(100);       /* the first press since it was switched on */
+    pc_run(1500);
+    CHECK(ps.power.state == POWER_ASLEEP, "not put off (%s)", power_name(&ps.power));
+}
+
+/* put off by the power button, it stays off until it is asked for */
+static void test_put_off(void)
+{
+    put_off(61);
+    carried_about();
+    press_power(100);
+    pc_run(600);
+    check_woke("power button after ten minutes");
+
+    put_off(62);
+    carried_about();
+    board.in.button = true;
+    pc_run(100);
+    board.in.button = false;
+    pc_run(600);
+    check_woke("BOOT after ten minutes");
+
+    /* no tap and no lift while put off; once a button has lit it, it is as ever again */
+    put_off(63);
+    carried_about();
+    glass_tap(233, 260);
+    pc_run(600);
+    lift_it();
+    pc_run(600);
+    CHECK(ps.power.state == POWER_ASLEEP && board.wakes == 0, "a tap or a lift lit what the button put off");
+    press_power(100);
+    pc_run(600);
+    check_woke("button");
+    pc_run(33000);
+    CHECK(ps.power.state == POWER_ASLEEP, "no sleep after the button (%s)", power_name(&ps.power));
+    glass_tap(233, 260);
+    pc_run(600);
+    check_woke("tap, asleep by itself after being put off before");
+
+    put_off(64);
+    pw.app.focus.left = pw.app.focus.total = 700;
+    pw.app.focus.run = true;
+    pw.app.focus.end_at = pc_clock() / 1000.0 + 615;
+    carried_about();
+    pc_run(15000);
+    check_woke("the timer's end");
+
+    put_off(65);
+    carried_about();
+    board.in.charge = CHARGE_CABLE;
+    pc_run(600);
+    check_woke("the cable, long after");
+
+    /* on its face the cable does not light it, as before */
+    put_off(66);
+    board.in.face_z = -1;
+    pc_run(3000);
+    board.in.charge = CHARGE_CABLE;
+    pc_run(1000);
+    CHECK(ps.power.state == POWER_ASLEEP, "the cable lit it on its face");
+    board.in.face_z = 1;
+    pc_run(3000);
+    CHECK(ps.power.state == POWER_ASLEEP, "turned back up, it lit though put off");
+
+    /* asleep by itself: a tap or a lift wakes it, movement alone does not */
+    power_up(67);
+    board.in.face_z = 1;
+    pw.app.ctl.up_votes = FACE_VOTES_MAX;
+    pc_run(33000);
+    CHECK(ps.power.state == POWER_ASLEEP, "setup asleep");
+    board.in.moved = board.in.shaken = true;
+    pc_run(600);
+    CHECK(ps.power.state == POWER_ASLEEP, "movement alone lit it");
+    glass_tap(200, 200);
+    pc_run(600);
+    check_woke("tap, asleep by itself");
+    to_sleep();
+    lift_it();
+    pc_run(600);
+    check_woke("lifted");
+    board.in.face_z = -1;
+    pc_run(3000);
+    CHECK(ps.power.state == POWER_ASLEEP, "not asleep on its face");
+    board.in.face_z = 1;
+    pc_run(1000);
+    CHECK(ps.power.state == POWER_ASLEEP, "turned back, it lit without being looked at");
+    lift_it();
+    pc_run(600);
+    check_woke("turned back and lifted");
+
+    /* two fingers, or a finger that moved, are not a tap */
+    to_sleep();
+    pc_finger(200, 200, true);
+    board.in.several = true;
+    pc_run(80);
+    board.in.several = false;
+    pc_finger(200, 200, false);
+    pc_run(600);
+    CHECK(ps.power.state == POWER_ASLEEP, "a palm lit it");
+    pc_finger(200, 200, true);
+    pc_run(80);
+    pc_finger(220, 200, true);
+    pc_run(80);
+    pc_finger(220, 200, false);
+    pc_run(600);
+    CHECK(ps.power.state == POWER_ASLEEP, "a finger that moved 20 px lit it");
+    glass_tap(200, 200);
+    pc_run(600);
+    check_woke("an ordinary tap after those");
+
+    /* lifted twice for nothing: lifting stops lighting it until a tap or a button does */
+    power_up(69);
+    memset(&said, 0, sizeof said);
+    for (int i = 0; i < 2; i++) {
+        to_sleep();
+        lift_it();
+        pc_run(600);
+        check_woke("lift");
+    }
+    to_sleep();
+    CHECK(said.woke == 2 && !strcmp(said.wake, "woke by lift: not touched"), "%d lines, %s", said.woke, said.wake);
+    lift_it();
+    pc_run(600);
+    CHECK(ps.power.state == POWER_ASLEEP, "a third idle lift lit it");
+    glass_tap(200, 200);
+    pc_run(600);
+    check_woke("tap after two idle lifts");
+    to_sleep();
+    CHECK(!strcmp(said.wake, "woke by tap: not touched"), "%s", said.wake);
+    lift_it();
+    pc_run(600);
+    check_woke("lift again after a tap");
+    /* used after the wake, a lift does not count against lifting */
+    glass_tap(200, 200);
+    pc_run(200);
+    to_sleep();
+    CHECK(!strcmp(said.wake, "woke by lift: then used"), "%s", said.wake);
+    CHECK(ps.idle_lifts == 0, "%d idle lifts", ps.idle_lifts);
+
+    /* carried about while lit: after 30 s without a finger, steps do not keep it on */
+    power_up(70);
+    pw.app.ctl.up_votes = FACE_VOTES_MAX;
+    glass_tap(30, 233);
+    board.in.face_z = 1;
+    for (int i = 0; i < 700; i++) {
+        board.in.moved = true;
+        board.in.jolted = true;
+        pc_run(100);
+    }
+    CHECK(ps.power.state == POWER_ASLEEP, "steps kept it lit for over a minute (%s)", power_name(&ps.power));
+    board.in.jolted = false;
+    /* and on its side in a pocket, being moved does not either */
+    power_up(71);
+    pw.app.ctl.up_votes = FACE_VOTES_MAX;
+    board.in.face_z = 0;
+    for (int i = 0; i < 700; i++) {
+        board.in.moved = true;
+        pc_run(100);
+    }
+    CHECK(ps.power.state == POWER_ASLEEP, "moved upright, it stayed lit (%s)", power_name(&ps.power));
+
+    /* a wake the screen refuses is tried again, and does not leave it stuck off */
+    put_off(68);
+    carried_about();
+    board.refuse_out = 2;
+    board.refuse_on = 2;
+    press_power(100);
+    pc_run(2000);
+    check_woke("a refused wake");
+    to_sleep();
+    lift_it();
+    pc_run(600);
+    check_woke("lifted, after a refused wake");
+}
+
+static void tap_to_wake(void)
+{
+    glass_tap(233, 260);
+    pc_run(600);
+    check_woke("tap");
+}
+
+#include "test_wake.inc"
+
+/* At night it falls asleep while the screen is still bright; whoever lights the screen wakes it. */
+static void night_asleep(uint32_t seed_value, int sky)
+{
+    power_up(seed_value);
+    pw.app.ctl.up_votes = FACE_VOTES_MAX;
+    board.in.face_z = 1;
+    sky_of(&pw, sky);
+}
+
+/* left alone from a wake: awake at first, asleep well before the dimming, and so through the dark */
+static void dozes_off(const char *after)
+{
+    CHECK(!pw.living.asleep, "%s: still asleep", after);
+    pc_run(8000);
+    CHECK(!pw.living.asleep, "%s: asleep within 8 s", after);
+    pc_run(6000);
+    CHECK(pw.living.asleep && ps.power.state == POWER_AWAKE && board.light == POWER_BRIGHT,
+          "%s: not asleep in full light after 14 s (%s)", after, power_name(&ps.power));
+    to_sleep();
+    CHECK(pw.living.asleep, "%s: woke in the dark", after);
+}
+
+static void test_night_on_screen(void)
+{
+    night_asleep(73, 1);
+    /* when it fell asleep, and when the light went down */
+    uint32_t slept = 0, dimmed = 0;
+    for (uint32_t t = 0; t < 40000 && !dimmed; t += 100) {
+        pc_run(100);
+        if (!slept && pw.living.asleep) slept = t;
+        if (ps.power.state == POWER_DIMMED) dimmed = t;
+    }
+    CHECK(slept >= 10000 && slept <= 13000 && dimmed - slept >= 5000, "asleep at %u ms, dimmed at %u",
+          (unsigned)slept, (unsigned)dimmed);
+    printf("  at night, left alone: asleep at %.1f s, dimmed at %.1f s\n", slept / 1000.0, dimmed / 1000.0);
+    to_sleep();
+
+    glass_tap(233, 260);
+    pc_run(600);
+    check_woke("tap");
+    dozes_off("tap");
+    board.in.button = true;
+    pc_run(100);
+    board.in.button = false;
+    pc_run(600);
+    check_woke("BOOT");
+    dozes_off("BOOT");
+    press_power(100);
+    pc_run(600);
+    check_woke("power button");
+    dozes_off("power button");
+    lift_it();
+    pc_run(600);
+    check_woke("lift");
+    dozes_off("lift");
+
+    /* put off by the button while asleep, and on again */
+    glass_tap(233, 260);
+    pc_run(14000);
+    CHECK(pw.living.asleep && ps.power.state == POWER_AWAKE, "setup put off (%s)", power_name(&ps.power));
+    press_power(100);
+    pc_run(1500);
+    CHECK(pw.living.asleep, "asleep while off");
+    press_power(100);
+    pc_run(600);
+    check_woke("put off, then the button");
+    CHECK(!pw.living.asleep, "the button did not wake the Brick");
+
+    /* a touch on the dimmed screen */
+    pc_run(23000);
+    CHECK(pw.living.asleep && ps.power.state == POWER_DIMMED, "setup dim (%s)", power_name(&ps.power));
+    glass_tap(233, 260);
+    pc_run(300);
+    CHECK(!pw.living.asleep && ps.power.state == POWER_AWAKE, "a tap on the dimmed screen did not wake it");
+
+    /* the cable and the timer light the screen and let it sleep on */
+    night_asleep(74, 1);
+    board.in.has_battery = true;
+    board.in.battery = 80;
+    board.in.charge = 0;
+    to_sleep();
+    board.in.charge = CHARGE_CABLE;
+    pc_run(600);
+    CHECK(ps.power.state == POWER_AWAKE && pw.living.asleep, "the cable: %s, asleep %d", power_name(&ps.power),
+          pw.living.asleep);
+    night_asleep(75, 1);
+    pw.app.focus.left = pw.app.focus.total = 60;
+    pw.app.focus.run = true;
+    pw.app.focus.end_at = pc_clock() / 1000.0 + 60;
+    pc_run(45000);
+    CHECK(ps.power.state == POWER_ASLEEP, "setup timer (%s)", power_name(&ps.power));
+    pc_run(16000);
+    CHECK(ps.power.state == POWER_AWAKE, "the timer did not light it");
+
+    /* by day, never */
+    night_asleep(76, 2);
+    for (int i = 0; i < 60; i++) {
+        pc_run(1000);
+        CHECK(!pw.living.asleep, "asleep by day after %d s", i + 1);
+    }
 }
 
 /* one line in the log each time the ring opens */
@@ -1416,20 +2203,38 @@ static void test_visit_log(void)
 {
     power_up(59);
     memset(&said, 0, sizeof said);
+    world_shake(&pw);           /* a still home draws nothing, and a visit like that gets no line */
+    pc_run(900);
     world_go(&pw, VIEW_MUSIC, SCREEN_C, SCREEN_C);
     music_play(0);
-    pc_run(1500);
+    pc_run(700);
+    board.saves = 2;
+    board.save_ms = 31;
+    pc_run(400);
+    board.saves = 1;
+    board.save_ms = 4;
+    pc_run(400);
     CHECK(said.visits >= 1 && !strncmp(said.visit, "left home: ", 11), "leaving home: %d lines, %s", said.visits, said.visit);
     said.visits = 0;
     world_go(&pw, VIEW_SPINNER, SCREEN_C, SCREEN_C);
     pc_run(100);
     char name[32] = "";
-    unsigned fps = 0, worst = 0, a = 0, b = 0, c = 0, d = 0, frames = 0;
-    const int got = sscanf(said.visit, "left %31[^:]: %u fps while moving, worst frame %u ms, draw %u.%u ms, send %u.%u ms, %u frames",
-                           name, &fps, &worst, &a, &b, &c, &d, &frames);
-    CHECK(said.visits == 1 && got == 8 && !strcmp(name, "Music") && fps >= 30 && fps <= 70 && worst >= 16
-          && frames >= 10, "%d lines: %s", said.visits, said.visit);
+    unsigned fps = 0, worst = 0, at = 0, a = 0, b = 0, c = 0, d = 0, frames = 0;
+    const int got = sscanf(said.visit, "left %31[^:]: %u fps while moving, worst frame %u ms (frame %u), draw %u.%u ms, send %u.%u ms, %u frames",
+                           name, &fps, &worst, &at, &a, &b, &c, &d, &frames);
+    CHECK(said.visits == 1 && got == 9 && !strcmp(name, "Music") && fps >= 30 && fps <= 70 && worst >= 16
+          && frames >= 10 && at >= 1 && at <= frames, "%d lines: %s", said.visits, said.visit);
     printf("  %s\n", said.visit);
+    /* the worst frame's parts, which together are no more than it, and the writes while it was up */
+    unsigned part[5][2] = {0}, saves = 99, longest = 99;
+    const char *tail = strstr(said.visit, "; worst: ");
+    const int more = tail ? sscanf(tail, "; worst: list %u.%u, paint %u.%u, turn %u.%u, waits %u.%u, elsewhere %u.%u; %u saves, longest %u ms",
+                                   &part[0][0], &part[0][1], &part[1][0], &part[1][1], &part[2][0], &part[2][1],
+                                   &part[3][0], &part[3][1], &part[4][0], &part[4][1], &saves, &longest) : 0;
+    unsigned sum = 0;
+    for (int i = 0; i < 5; i++) sum += part[i][0] * 10 + part[i][1];
+    CHECK(more == 12 && sum + 2 >= worst * 10 && sum <= worst * 10 + 10 && saves == 3 && longest == 31, "parts %u of %u ms, %u saves: %s", sum,
+          worst, saves, said.visit);
     music_pause();
     /* a screen that stood still says nothing */
     said.visits = 0;
@@ -1493,7 +2298,10 @@ static void test_apps_on_lvgl(void)
     CHECK(ps.power.state == POWER_ASLEEP, "a knock on the table woke it");
     board.in.face_z = 1;
     pc_run(800);
-    check_woke("turned back");
+    CHECK(ps.power.state == POWER_ASLEEP, "turning it back alone woke it");
+    lift_it();
+    pc_run(600);
+    check_woke("turned back and looked at");
 
     /* a screen chip that fails a wake command is asked again, and the light stays off until it answers */
     power_up(46);
@@ -1501,7 +2309,7 @@ static void test_apps_on_lvgl(void)
     CHECK(ps.power.state == POWER_ASLEEP, "not asleep (%s)", power_name(&ps.power));
     board.refuse_out = 2;
     board.refuse_on = 3;
-    board.in.moved = true;
+    lift_it();
     pc_run(1500);
     CHECK(!board.refuse_out && !board.refuse_on, "gave up: %d and %d refusals left", board.refuse_out, board.refuse_on);
     check_woke("after refusals");
@@ -1610,7 +2418,7 @@ static void watch_icons(world_t *w, render_t *part, int frames, float *furthest,
         for (int j = 0; j < part->nrects; j++)
             a += (double)(part->rects[j].x1 - part->rects[j].x0 + 1) * (part->rects[j].y1 - part->rects[j].y0 + 1);
         if (most && f > 0 && a > *most) *most = a;
-        render_init(&full, fb, bg, pc_load_scene);
+        render_init(&full, fb, bg);
         render_frame(&full, w);
         int n = 0;
         for (int p = 0; p < SCREEN_PX * SCREEN_PX; p++) {
@@ -1623,7 +2431,7 @@ static void watch_icons(world_t *w, render_t *part, int frames, float *furthest,
 
 static void open_menu(world_t *w, render_t *r)
 {
-    world_init(w, SCENE_SUNSET, 0, 7);
+    world_init(w, 0, 7);
     for (int i = 0; i < 30; i++) world_step(w, 1.0f / 60);
     render_frame(r, w);
     world_go(w, VIEW_APPS, SCREEN_C, 440);
@@ -1641,7 +2449,7 @@ static void test_icons(void)
     float u, size;
 
     /* home: the icons go into the middle, and the Brick hops once */
-    render_init(&r, fb, bg, pc_load_scene);
+    render_init(&r, fb, bg);
     open_menu(&w, &r);
     world_go(&w, VIEW_HOME, SCREEN_C, SCREEN_C);
     CHECK(world_icons_leaving(&w), "no icons on the way home");
@@ -1657,7 +2465,7 @@ static void test_icons(void)
 
     /* into each app: the chosen icon stays put, the others leave past the rim */
     for (int i = 0; i < APP_COUNT; i++) {
-        render_init(&r, fb, bg, pc_load_scene);
+        render_init(&r, fb, bg);
         open_menu(&w, &r);
         float x, y;
         world_app_spot(i, &x, &y);
@@ -1679,7 +2487,7 @@ static void test_icons(void)
     /* changing your mind: they turn round from where they are */
     static const float at[3] = { .3f, .6f, .9f };
     for (int k = 0; k < 3; k++) {
-        render_init(&r, fb, bg, pc_load_scene);
+        render_init(&r, fb, bg);
         open_menu(&w, &r);
         world_go(&w, VIEW_HOME, SCREEN_C, SCREEN_C);
         watch_icons(&w, &r, (int)(at[k] * 13 + .5f), &furthest, NULL);
@@ -1698,7 +2506,7 @@ static void test_icons(void)
     }
 
     /* a touch during the way out goes to the new screen */
-    render_init(&r, fb, bg, pc_load_scene);
+    render_init(&r, fb, bg);
     open_menu(&w, &r);
     float x, y;
     world_app_spot(VIEW_BUBBLES - VIEW_FIRST_APP, &x, &y);
@@ -1710,7 +2518,7 @@ static void test_icons(void)
     world_touch_up(&w, w.now + .05);
 
     /* and dozing off takes them with it */
-    render_init(&r, fb, bg, pc_load_scene);
+    render_init(&r, fb, bg);
     open_menu(&w, &r);
     world_doze(&w);
     CHECK(!world_icons_leaving(&w), "icons dance on a sleeping screen");
@@ -1726,10 +2534,10 @@ static void test_dozing_cost(void)
     static uint16_t fb[SCREEN_PX * SCREEN_PX], bg[SCREEN_PX * SCREEN_PX];
     static render_t r;
     static world_t w;
-    world_init(&w, SCENE_SUNSET, 0, 5);
+    world_init(&w, 0, 5);
     world_doze(&w);
     for (int f = 0; f < 180; f++) world_step(&w, 1.0f / 60);    /* past the doze coming on */
-    render_init(&r, fb, bg, pc_load_scene);
+    render_init(&r, fb, bg);
     render_frame(&r, &w);
     float low = 9, high = -9;
     int zs = 0;
@@ -1757,6 +2565,12 @@ static void test_dozing_cost(void)
 
 #include "test_charge.inc"
 #include "test_fun.inc"
+#include "test_touch.inc"
+#include "test_home.inc"
+#include "test_sync.inc"
+#include "test_living.inc"
+#include "test_city.inc"
+#include "test_carry.inc"
 
 int main(void)
 {
@@ -1767,6 +2581,11 @@ int main(void)
     test_button();
     test_game();
     test_motion();
+    test_home_sensor();
+    test_home_fingers();
+    test_home_rolling();
+    test_timer_ring();
+    test_flappy_icon();
     test_ring();
     test_calc();
     test_focus();
@@ -1775,16 +2594,31 @@ int main(void)
     test_draw();
     test_chosen_icon();
     test_bubbles_and_controls();
+    test_leave_by_swipe();
     test_face_and_light();
     test_incremental_matches_full();
     test_dozing_cost();
     test_on_lvgl();
+    test_sync_line();
+    test_bands();
+    test_words_on_sky();
+    test_living();
+    test_city();
+    test_carry();
+    test_place_without_time();
+    test_restarts();
     test_power_rules();
     test_movement();
     test_power_on_lvgl();   /* after test_on_lvgl, which starts the pretend screen */
     test_power_key();
+    test_talk_screens();
+    test_talk_calls_off();
+    test_long_caption();
     test_apps_on_lvgl();
     test_power_button();
+    test_put_off();
+    test_wake_tracks();
+    test_night_on_screen();
     test_charge_reading();
     test_charge_brick();
     test_charge_in_apps();
@@ -1793,6 +2627,10 @@ int main(void)
     test_fun();
     test_menu_log();
     test_visit_log();
+    test_touch_latch();
+    test_quick_tap_on_lvgl();
+    test_keep();
+    test_moving_fast();
     test_icons();
     printf("redraw in ordinary use:\n");
     report_redraw();

@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0b0d">
+<title>Brick Wi-Fi setup</title>
+<!--
+  The setup page: the one page the Brick serves on its own network. No file from outside, nothing
+  stored. tools/pack_page.py packs it into main/setup_page_data.h; change it here, then run that.
+  Its words are in one table (S), so Arabic can be added: give the table lang "ar" and dir "rtl";
+  the layout uses start and end, not left and right. Names are put on the page as text only.
+-->
+<style>
+/* headings in Rubik Bold (SIL Open Font License, web/OFL.txt); everything else in the phone's own */
+@font-face{font-family:BrickHead;font-weight:700;src:url(data:font/woff2;base64,__FONT__) format("woff2")}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html{background:#0b0b0d;-webkit-text-size-adjust:100%}
+body{margin:0;background:#0b0b0d;color:#fff;font:400 17px/1.4 system-ui,-apple-system,Roboto,sans-serif;overflow-x:hidden}
+main{max-width:420px;margin:0 auto}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;touch-action:manipulation}
+:focus-visible{outline:3px solid #80cdff;outline-offset:2px}
+h1{margin:0;text-align:center;font:700 26px/1.15 BrickHead,system-ui,sans-serif;text-wrap:balance}
+h1:focus{outline:0}
+p{margin:0}
+.scene{position:relative}
+#sky{display:block;width:100%;aspect-ratio:466/340;height:auto}
+.city{position:absolute;left:50%;bottom:-4px;transform:translateX(-50%);display:flex;align-items:center;gap:7px;
+  min-height:44px;max-width:90%;padding:0 12px;border:0;background:none;color:#fff;font-size:15px;font-weight:600;white-space:nowrap;
+  text-shadow:0 1px 3px #000,0 0 8px #000}
+.city span{overflow:hidden;text-overflow:ellipsis}
+.city:disabled{cursor:default}
+.view{padding:12px 18px 26px}
+.sub{margin:7px auto 0;max-width:30ch;text-align:center;color:#b7b7bf;text-wrap:balance;overflow-wrap:anywhere}
+.group{margin-top:16px;border-radius:16px;background:#1a1b20;overflow:hidden;padding:0;list-style:none}
+.group li+li,.group>div+div{box-shadow:inset 0 1px #2c2d34}
+.net{display:flex;align-items:center;gap:12px;width:100%;min-height:54px;padding:0 16px;border:0;background:none;text-align:start}
+button.net:hover:enabled{background:#24252b}
+.net i{flex:1;font-style:normal;overflow:hidden;text-overflow:ellipsis;white-space:pre}
+.net small{color:#b7b7bf;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60%}
+.net svg{flex:none;display:block}
+.net:disabled{cursor:default}.net:disabled i{color:#b7b7bf}
+[dir=rtl] .fwd{transform:scaleX(-1)}
+.foot{margin:14px 16px 0;color:#b7b7bf;font-size:14px;line-height:1.45}
+.mid{text-align:center}
+.text{display:block;margin:8px auto 0;min-height:44px;padding:0 14px;border:0;background:none;font-weight:600;font-size:16px}
+.box{position:relative;margin-top:20px}
+.box+.box{margin-top:10px}
+.box input{width:100%;height:56px;padding:0 16px;border:1.5px solid #6b6c76;border-radius:14px;background:#1a1b20;font-size:17px}
+.box.eye input{padding-inline-end:60px}
+input::placeholder{color:#b7b7bf}
+.box input:focus{outline:0;border-color:#7aebcc;box-shadow:0 0 0 1px #7aebcc}
+.box.bad input{border-color:#ff938a}
+.box.bad input:focus{box-shadow:0 0 0 1px #ff938a}
+.box button{position:absolute;inset-inline-end:5px;top:5px;width:46px;height:46px;display:grid;place-items:center;border:0;border-radius:11px;background:none}
+.oops{margin:9px 4px 0;color:#ff938a;font-size:15px}
+.go{display:block;width:100%;min-height:54px;margin-top:14px;border:0;border-radius:27px;background:#7aebcc;color:#06231b;font-weight:700}
+.go:disabled{background:#2b2d33;color:#a3a4ad;cursor:default}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;width:190px;margin:22px auto 0}
+.steps i{height:5px;border-radius:9px;background:#5c5e69;overflow:hidden}
+.steps i::before{content:"";display:block;height:100%;width:0;border-radius:9px;background:#7aebcc}
+.steps .ok::before{width:100%}
+.steps .on::before{width:60%;animation:fill 1.5s ease-out}
+@keyframes fill{from{width:0}}
+.hide{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(prefers-reduced-motion:reduce){.steps .on::before{animation:none}}
+</style>
+</head>
+<body>
+<main>
+<div class="scene"><canvas id="sky" width="466" height="340" role="img"></canvas><button type="button" class="city" id="city" hidden></button></div>
+<div class="view" id="view"></div>
+</main>
+<script>
+'use strict';
+const S={lang:'en',dir:'ltr',
+  scene:'Your Brick in its city',
+  pick:'Choose your Wi-Fi',looking:'Looking for networks\u2026',none:'No networks found.',other:'Other network',
+  open:'Open',work:'Work sign-in',secured:'password needed',signal:['weak signal','fair signal','good signal','strong signal'],
+  only:'2.4 GHz networks only. On an iPhone hotspot, turn on Maximize Compatibility.',again:'Search again',
+  enter:'Enter the password',wrong:'Wrong password',why:'Check it and try again. Capital letters matter.',
+  netname:'Network name',pw:'Password',show:'Show password',hide:'Hide password',connect:'Connect',
+  another:'Choose another network',private:'It goes straight to your Brick.',
+  connecting:'Connecting',to:'Connecting to {name}',yours:'your network',checking:'Checking the internet',saving:'Saving',
+  done:'Your Brick is connected',close:'You can close this page.',
+  noclock:'Connected, without a clock',
+  noclockwhy:'The time server didn\u2019t answer. If this network has a sign-in page, as in hotels, your Brick can\u2019t use it. Set it up again with another network or your phone\u2019s hotspot.',
+  unsaved:'Your Brick couldn\u2019t save this network yet. It keeps trying. If it has forgotten it after a restart, set it up again.',
+  unsure:'Your Brick didn\u2019t say whether it saved this network. If it has forgotten it after a restart, set it up again.',
+  wifi:'Wi-Fi',city:'City',time:'Time',
+  nonet:'No internet',
+  nonetwhy:'{name} may ask people to sign in on a web page, which your Brick can\u2019t open. Try another network or your phone\u2019s hotspot.',
+  notfound:'Network not found',notfoundwhy:'Only 2.4 GHz works. On an iPhone hotspot, turn on Maximize Compatibility.',
+  failed:'Couldn\u2019t connect',failedwhy:'Your Brick couldn\u2019t join {name}. Please try again.',retry:'Try again',
+  unsent:'That didn\u2019t reach your Brick. Please try again.',
+  closed:'Setup is closed',closedwhy:'Tap Wi-Fi on your Brick to start again.',
+  gone:'Your phone lost the Brick',gonewhy:'Look at the round screen for what happened. To try again, scan its code.',
+  choosecity:'Choose your city',citywhy:'For its sky, weather and time.',search:'Search',searchlabel:'Search for a city',
+  back:'Back',nocity:'Not listed',change:'City: {name}. Change'};
+
+/* ------------------------------------------------------------------ the Brick in its city */
+
+/* The board's own drawing, on a square of 466: the same colours, shapes and places. */
+const C=233,H=296,TAU=Math.PI*2,{sin,cos,abs,min,max,floor,round,PI}=Math;
+const clamp=(v,a,b)=>max(a,min(b,v));
+let g,now=0;
+const rgb=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+const mix=(a,b,t)=>{const x=rgb(a),y=rgb(b);t=clamp(t,0,1);return'#'+x.map((v,i)=>round(v+(y[i]-v)*t).toString(16).padStart(2,'0')).join('')};
+const disc=(x,y,r,c)=>{g.beginPath();g.arc(x,y,r,0,TAU);g.fillStyle=c;g.fill()};
+const poly=(c,...p)=>{g.fillStyle=c;g.beginPath();for(let i=0;i<p.length;i+=2)g.lineTo(p[i],p[i+1]);g.fill()};
+const box=(x,y,w,h,c)=>{g.fillStyle=c;g.fillRect(x,y,w,h)};
+const line=(c,w,...p)=>{g.strokeStyle=c;g.lineWidth=w;g.lineCap='round';g.lineJoin='round';g.beginPath();for(let i=0;i<p.length;i+=2)g.lineTo(p[i],p[i+1]);g.stroke()};
+const fade=(y0,y1,...c)=>{const k=g.createLinearGradient(0,y0,0,y1);c.forEach((v,i)=>k.addColorStop(i/(c.length-1),v));return k};
+/* by the height of the sun: night, first light, low sun, day */
+const SKY=[[-.34,'#03040d','#0c143c','#1c2a68'],[-.12,'#161542','#5a3270','#c85f74'],[.03,'#2a2560','#b04a72','#ffb35c'],[.2,'#3a76bf','#93b9d8','#ffd9a0'],[.42,'#1f7fd6','#5db4ee','#c4eaff']];
+function skyColours(h){let i=0;while(i<SKY.length-2&&h>SKY[i+1][0])i++;const a=SKY[i],b=SKY[i+1],t=(h-a[0])/(b[0]-a[0]);return[1,2,3].map(j=>mix(a[j],b[j],t))}
+
+/* landmarks: L.t(colour) puts today's light on it, L.n is how dark it is (0 to 1) */
+function windows(L,x,y,w,h,sx=9,sy=11,seed=1){if(L.n<.25)return;g.globalAlpha=clamp(L.n*1.3-.2,0,1);g.fillStyle='#ffd57a';for(let j=0;j*sy<h-5;j++)for(let i=0;i*sx<w-4;i++)if((i*7+j*13+seed*5)%5<2)g.fillRect(x+3+i*sx,y+4+j*sy,3.5,4.5);g.globalAlpha=1}
+const block=(L,x,w,h,c,s)=>{box(x,H-h,w,h+4,L.t(c));box(x+w*.68,H-h,w*.32,h+4,L.t(mix(c,'#101430',.3)));windows(L,x,H-h,w,h,9,11,s)};
+const skyline=(L,x,c,a)=>{for(const[i,h]of a.entries()){block(L,x,24,h,i%2?c:mix(c,'#ffffff',.14),i+3);x+=25}};
+function palm(L,x,y,s){line(L.t('#6e4a2c'),6*s,x,y,x+5*s,y-34*s,x+3*s,y-66*s);for(const a of[-2.9,-2.35,-1.75,-1.2,-.55,-.1]){const X=x+3*s,Y=y-66*s;g.strokeStyle=L.t('#2f7d4a');g.lineWidth=6*s;g.lineCap='round';g.beginPath();g.moveTo(X,Y);g.quadraticCurveTo(X+cos(a)*26*s,Y+sin(a)*26*s-8*s,X+cos(a)*38*s,Y+sin(a)*20*s+16*s);g.stroke()}}
+/* in the order of the firmware's table (living.h); the last is the small town */
+const PL=[
+/* Kuwait */ L=>{skyline(L,318,'#9fb1bd',[44,70,52,96,60,40]);
+  const T=(x,s,b)=>{const c=L.t('#f1ece1'),d=L.t('#b9b6b4');g.fillStyle=c;g.beginPath();g.moveTo(x-6*s,H+2);g.lineTo(x-1.5*s,H-150*s);g.lineTo(x,H-192*s);g.lineTo(x+1.5*s,H-150*s);g.lineTo(x+6*s,H+2);g.fill();poly(d,x+1*s,H+2,x+.4*s,H-190*s,x+1.5*s,H-150*s,x+6*s,H+2);
+   const ball=(y,r)=>{disc(x,y,r,L.t('#2f8fb0'));g.save();g.beginPath();g.arc(x,y,r,0,TAU);g.clip();disc(x-r*.35,y-r*.4,r*.95,L.t('#5cc0d6'));for(let i=0;i<26;i++){const u=(i*.7548777)%1*2-1,v=(i*.5698403)%1*2-1;box(x+u*r,y+v*r,2.6*s,2.6*s,L.n>.4?'#ffe6a0':L.t('#d4f3f7'))}g.restore()};
+   if(b)ball(H-84*s,22*s);if(b>1)ball(H-132*s,12*s)};
+  T(108,1.08,2);T(62,.84,1);T(25,.7,0)},
+/* Dubai */ L=>{skyline(L,18,'#8fa6b8',[40,58]);skyline(L,146,'#8fa6b8',[52]);const c=L.t('#cfdbe4'),d=L.t('#8ea3b4');[[26,40],[21,78],[16,112],[11,146],[7,176]].forEach(([w,h])=>{box(100-w,H-h,w*2,h+3,c);box(100+w*.25,H-h,w*.75,h+3,d)});poly(c,97,H-174,100,H-222,103,H-174);windows(L,84,H-140,32,136,8,12,2);
+  g.fillStyle=L.t('#f6f3ec');g.beginPath();g.moveTo(362,H+2);g.lineTo(362,H-118);g.quadraticCurveTo(422,H-80,418,H+2);g.fill();g.fillStyle=L.t('#8fc3dc');g.beginPath();g.moveTo(370,H);g.lineTo(370,H-100);g.quadraticCurveTo(410,H-68,409,H);g.fill();line(L.t('#f6f3ec'),4,362,H,362,H-138);box(350,H-1,82,7,L.t('#c9a878'))},
+/* Riyadh */ L=>{skyline(L,24,'#b79d84',[46,64]);skyline(L,320,'#b79d84',[60,88,54,72,44]);const c=L.t('#9fc1d2'),d=L.t('#5d8399');g.fillStyle=c;g.beginPath();g.moveTo(80,H+2);g.quadraticCurveTo(74,H-110,92,H-190);g.lineTo(136,H-190);g.quadraticCurveTo(154,H-110,148,H+2);g.fill();g.fillStyle=d;g.beginPath();g.moveTo(116,H+2);g.lineTo(116,H-190);g.lineTo(136,H-190);g.quadraticCurveTo(154,H-110,148,H+2);g.fill();g.globalCompositeOperation='destination-out';g.beginPath();g.moveTo(97,H-184);g.quadraticCurveTo(98,H-134,114,H-128);g.quadraticCurveTo(130,H-134,131,H-184);g.fill();g.globalCompositeOperation='source-over';windows(L,84,H-116,58,112,9,12,4)},
+/* Cairo */ L=>{const P=(x,w,h)=>{poly(L.t('#e8bd74'),x-w,H+4,x,H-h,x+w,H+4);poly(L.t('#b27d41'),x+w*.18,H+4,x,H-h,x+w,H+4);for(let i=1;i<6;i++){g.globalAlpha=.22;line(L.t('#8a5a2c'),1.5,x-w*i/6,H-h+h*i/6,x+w*.18*i/6,H-h+h*i/6);g.globalAlpha=1}};P(392,66,92);P(96,104,150);P(196,44,58);palm(L,420,H+10,1)},
+/* London */ L=>{skyline(L,8,'#8a7f7a',[40,52]);const c=L.t('#d2a863'),d=L.t('#94713e');box(76,H-128,44,132,c);box(106,H-128,14,132,d);box(72,H-170,52,46,c);box(110,H-170,14,46,d);poly(L.t('#4d5b66'),72,H-170,98,H-222,124,H-170);line(L.t('#d2a863'),3,98,H-220,98,H-234);disc(97,H-147,17,L.n>.3?'#fff1c0':L.t('#fbf6e6'));line('#2a2320',3,97,H-147,97,H-158);line('#2a2320',3,97,H-147,104,H-143);for(let i=0;i<4;i++)box(82+i*9,H-118,3,112,d);
+  const X=386,Y=H-70;line(L.t('#c7d3dd'),5,X-34,H+2,X,Y,X+34,H+2);g.beginPath();g.arc(X,Y,64,0,TAU);g.lineWidth=5;g.strokeStyle=L.n>.4?'#ff7fae':L.t('#eef3f7');g.stroke();g.globalAlpha=.5;for(let i=0;i<8;i++)line(L.t('#dfe7ee'),1.5,X,Y,X+cos(i*PI/4)*62,Y+sin(i*PI/4)*62);g.globalAlpha=1;for(let i=0;i<16;i++)disc(X+cos(i*PI/8)*64,Y+sin(i*PI/8)*64,5,L.n>.4?'#ffd9e6':L.t('#ffffff'))},
+/* Paris */ L=>{for(let i=0;i<6;i++){const x=306+i*32,h=[52,64,56,70,58,50][i];box(x,H-h,31,h+4,L.t('#e9dcc3'));poly(L.t('#5d6b7c'),x,H-h,x+5,H-h-18,x+26,H-h-18,x+31,H-h);windows(L,x,H-h,31,h,9,13,i)}
+  const c=L.n>.35?mix('#c98b3c','#ffce6b',L.n):L.t('#8b6b4c'),X=100;g.fillStyle=c;g.beginPath();g.moveTo(X-58,H+4);g.quadraticCurveTo(X-14,H-62,X-5,H-196);g.lineTo(X+5,H-196);g.quadraticCurveTo(X+14,H-62,X+58,H+4);g.lineTo(X+36,H+4);g.quadraticCurveTo(X,H-52,X-36,H+4);g.fill();box(X-35,H-48,70,8,c);box(X-20,H-104,40,7,c);box(X-8,H-198,16,6,c);line(c,3,X,H-196,X,H-226);g.globalCompositeOperation='destination-out';g.globalAlpha=.5;for(const[y,w]of[[H-60,21],[H-74,17],[H-88,14],[H-116,10],[H-132,8]])line('#000',2.5,X-w*.5,y,X+w*.5,y-9);g.globalAlpha=1;g.globalCompositeOperation='source-over'},
+/* New York */ L=>{skyline(L,300,'#8b93a6',[78,104,66,120,92,74,60]);const e=L.t('#c2b7a6');box(330,H-134,36,138,e);box(337,H-160,22,28,e);poly(e,341,H-158,348,H-208,355,H-158);windows(L,330,H-134,36,130,9,12,7);
+  const c=L.t('#7cc3a6'),d=L.t('#4a8d78');box(58,H-34,76,38,L.t('#b7a88f'));box(68,H-68,56,36,L.t('#cdbfa6'));box(106,H-68,18,36,L.t('#a08f76'));poly(c,74,H-68,84,H-134,110,H-134,120,H-68);poly(d,98,H-68,99,H-134,110,H-134,120,H-68);line(c,11,106,H-128,122,H-166);disc(97,H-146,12,c);for(const a of[-2.6,-2.1,-1.57,-1.05,-.55])line(c,3.5,97+cos(a)*11,H-148+sin(a)*11,97+cos(a)*23,H-148+sin(a)*23);poly(L.t('#c79a3c'),116,H-168,128,H-168,125,H-178,119,H-178);g.fillStyle='#ffcf5a';g.beginPath();g.ellipse(122,H-187,6,10,0,0,TAU);g.fill();box(78,H-118,13,18,d)},
+/* Beijing */ L=>{g.fillStyle=L.t('#8fb0a4');g.beginPath();g.moveTo(0,H+4);g.lineTo(0,H-86);g.quadraticCurveTo(90,H-170,190,H-70);g.quadraticCurveTo(300,H-150,466,H-96);g.lineTo(466,H+4);g.fill();g.fillStyle=L.t('#5f9159');g.beginPath();g.moveTo(0,H+4);g.lineTo(0,H-40);g.quadraticCurveTo(80,H-112,170,H-36);g.quadraticCurveTo(320,H-14,400,H-84);g.lineTo(466,H-62);g.lineTo(466,H+4);g.fill();
+  const w=L.t('#d9c39b'),d=L.t('#a08760'),P=[-6,H-52,44,H-84,92,H-84,140,H-62,176,H-40,240,H-28,310,H-36,360,H-62,404,H-90,472,H-74];line(d,22,...P);g.save();g.translate(0,-6);line(w,14,...P);g.restore();for(let i=0;i<P.length-2;i+=2)for(let k=0;k<4;k++){const u=k/4;box(P[i]+(P[i+2]-P[i])*u-3,P[i+1]+(P[i+3]-P[i+1])*u-18,6,7,w)}
+  for(const[x,y,s]of[[72,H-86,1.25],[402,H-88,1.1]]){box(x-20*s,y-46*s,40*s,56*s,w);box(x+7*s,y-46*s,13*s,56*s,d);for(let i=0;i<4;i++)box(x-22*s+i*12.6*s,y-56*s,7*s,11*s,w);for(let i=0;i<2;i++)box(x-12*s+i*13*s,y-30*s,6*s,10*s,L.n>.4?'#ffcf6b':L.t('#54452f'))}},
+/* Tokyo */ L=>{g.fillStyle=L.t('#7f94bd');g.beginPath();g.moveTo(150,H+4);g.quadraticCurveTo(262,H-60,304,H-158);g.lineTo(350,H-158);g.quadraticCurveTo(392,H-60,500,H+4);g.fill();g.fillStyle=L.t('#ffffff');g.beginPath();g.moveTo(304,H-158);g.lineTo(350,H-158);g.quadraticCurveTo(360,H-130,374,H-108);g.lineTo(356,H-116);g.lineTo(344,H-98);g.lineTo(328,H-116);g.lineTo(310,H-96);g.lineTo(300,H-114);g.lineTo(282,H-108);g.quadraticCurveTo(296,H-132,304,H-158);g.fill();
+  const r=L.t('#d8433c'),k=L.t('#39313f');for(let i=0;i<4;i++){const y=H-i*42,w=44-i*7;box(96-w*.62,y-34,w*1.24,38,L.t('#f0e2cf'));box(96+w*.3,y-34,w*.32,38,L.t('#c8b49c'));for(let j=-1;j<2;j++)box(96+j*w*.38-3,y-24,6,16,L.n>.4?'#ffcf6b':r);g.fillStyle=k;g.beginPath();g.moveTo(96-w-14,y-30);g.quadraticCurveTo(96-w*.6,y-38,96-w*.5,y-52);g.lineTo(96+w*.5,y-52);g.quadraticCurveTo(96+w*.6,y-38,96+w+14,y-30);g.fill();box(96-w-8,y-32,w*2+16,4,r)}line(k,4,96,H-178,96,H-214);
+  for(const[x,y]of[[430,H-2],[404,H+2]]){disc(x,y-26,24,L.t('#f7a8c6'));disc(x+16,y-14,16,L.t('#ef8db3'))}},
+/* the small town */ L=>{g.fillStyle=L.t('#86b7a6');g.beginPath();g.moveTo(0,H+4);g.lineTo(0,H-60);g.quadraticCurveTo(110,H-130,230,H-50);g.quadraticCurveTo(350,H-140,466,H-60);g.lineTo(466,H+4);g.fill();for(const[x,h,c,r]of[[44,44,'#f3e3c8','#d8604a'],[92,56,'#e8c9a2','#8b5bb0'],[352,50,'#f3e3c8','#3e88b8'],[402,42,'#efd2b4','#d8604a']]){box(x,H-h,42,h+4,L.t(c));poly(L.t(r),x-6,H-h,x+21,H-h-28,x+48,H-h);box(x+10,H-h+12,9,11,L.n>.35?'#ffd57a':L.t('#5a7486'));box(x+25,H-h+12,9,11,L.n>.35?'#ffd57a':L.t('#5a7486'))}for(const x of[24,330,452]){box(x-3,H-20,6,22,L.t('#6e4a2c'));disc(x,H-34,19,L.t('#3f8a54'))}}];
+const TOWN=PL.length-1,GRASS=2;
+const MOUND=['#e2bd83','#e6c48c','#dda868','#e3b369','#7fae5a','#86ad5b','#8aa866','#6fa04f','#79a65e','#7fb25c'];
+
+/* the still picture, without the Brick: the sky by the phone's own clock */
+const still=document.createElement('canvas'),layer=document.createElement('canvas');
+still.width=still.height=layer.width=layer.height=466;
+function paint(city){
+  const d=new Date,hour=d.getHours()+d.getMinutes()/60,h=sin((hour-6)/12*PI),K=skyColours(h),n=clamp((.14-h)/.42,0,1);
+  g=still.getContext('2d');g.clearRect(0,0,466,466);
+  g.fillStyle=fade(0,H+10,...K);g.fillRect(0,0,466,466);
+  if(n>.55)for(let i=1;i<55;i++){g.globalAlpha=(n-.55)*2.2*(.35+.6*abs(sin(i*1.7)));const z=i%7?2:4;box((i*.7548777)%1*466,(i*.5698403)%1*270,z,z,'#e6ecff')}g.globalAlpha=1;
+  /* the sun and the moon ride the same arc */
+  const u=(hour-6)/12,arc=v=>[C-200*cos(v*PI),H-6-158*sin(v*PI)];
+  if(u>-.04&&u<1.04){const[x,y]=arc(u),c=mix('#ff9a4a','#fff3b8',h*2.2);g.globalAlpha=.16;disc(x,y,70,c);disc(x,y,52,c);g.globalAlpha=1;disc(x,y,34,c)}
+  else{const[x,y]=arc(((hour+6)%24)/12);disc(x,y,29,'#f3ecd2');disc(x-9,y-6,6,'#ddd3b4');disc(x+9,y+8,4.5,'#ddd3b4');disc(x+6,y-12,3.5,'#ddd3b4')}
+  /* the landmark, on its own layer so holes show the sky */
+  const main=g;g=layer.getContext('2d');g.clearRect(0,0,466,466);
+  const L={n,t:c=>mix(mix(c,mix(K[2],'#7a3a5c',.4),clamp(.46-abs(h-.04)*1.5,0,.46)),'#0b1238',n*.74)};
+  PL[city.land](L);g=main;g.drawImage(layer,0,0);
+  /* water or land, then the mound it stands on */
+  if(city.ground===0){g.fillStyle=fade(H,466,mix(K[2],'#2b7fa8',.42),mix(K[0],'#0d3a5c',.5));g.fillRect(0,H,466,466);for(let i=0;i<16;i++){g.globalAlpha=.28;box((i*83)%466-20,H+5+i*5,34+(i*17)%40,2.5,mix(K[2],'#ffffff',.5))}g.globalAlpha=1}
+  const top=city.land!==TOWN?MOUND[city.land]:city.ground===1?'#dda868':city.ground===0?'#e2bd83':MOUND[TOWN];
+  if(city.ground!==0){g.fillStyle=L.t(mix(top,'#ffffff',.18));g.fillRect(0,H,466,466)}
+  const m=L.t(top);g.fillStyle=mix(m,'#1a1030',.32);g.beginPath();g.ellipse(210,455,330,146,-.03,0,TAU);g.fill();g.fillStyle=m;g.beginPath();g.ellipse(214,463,330,146,-.03,0,TAU);g.fill();
+  /* into the black the words stand on */
+  const k=g.createLinearGradient(0,262,0,392);k.addColorStop(0,'rgba(11,11,13,0)');k.addColorStop(.45,'rgba(11,11,13,.6)');k.addColorStop(1,'#0b0b0d');g.fillStyle=k;g.fillRect(0,262,466,466);
+}
+
+/* the Brick, drawn after the fade so it stays bright */
+const MAP=(()=>{const e='.'.repeat(32),r=Array(9).fill(e);r.push('....'+'a'.repeat(24)+'....','...ab'+'c'.repeat(22)+'ba...');for(let i=0;i<7;i++)r.push('...a'+'b'.repeat(24)+'a...');r.push('...a'+'c'.repeat(24)+'a...');for(let i=0;i<8;i++)r.push('...ab'+'d'.repeat(22)+'ea...');for(let i=0;i<3;i++)r.push('...a'+'e'.repeat(24)+'a...');r.push('....'+'a'.repeat(24)+'....',e);return r})();
+const ORANGE=['#753708','#f29c5b','#f5b17e','#f0893c','#ed7214'];
+const EYE={rest:['o#','##','##','##'],wait:['.##.','#o##','####','####','.##.'],happy:['.##.','#..#','#..#'],focus:['.###','##o#','####','.##.'],blink:['###']};
+const art=document.createElement('canvas');art.width=art.height=32;
+{const x=art.getContext('2d');MAP.forEach((r,j)=>[...r].forEach((m,i)=>{if(m!=='.'){x.fillStyle=ORANGE['abcde'.indexOf(m)];x.fillRect(i,j,1,1)}}))}
+function brick(x,y,s,q,face,dx){const w=32*s*(1+q*.8),h=32*s*(1-q);g.save();g.translate(round(x),round(y));g.imageSmoothingEnabled=false;g.translate(-w/2,-h*31/32);g.scale(w/32,h/32);
+  g.drawImage(art,0,0);const e=EYE[face];for(let k=0;k<2;k++){const W=e[0].length,ex=(k?20:11)-floor(W/2)+dx,ey=clamp(24-round(e.length/2),19,27-e.length);e.forEach((r,j)=>{for(let i=0;i<W;i++)if(r[i]!=='.'){g.fillStyle=r[i]==='o'?'#fff':ORANGE[0];g.fillRect(ex+i,ey+j,1.12,1.12)}})}g.restore()}
+
+/* ------------------------------------------------------------------ the page */
+
+const $=i=>document.getElementById(i);
+const calm=matchMedia('(prefers-reduced-motion: reduce)');
+const st={step:'pick',nets:null,net:null,name:'',pw:'',show:false,note:'',bad:false,phase:0,end:'',saved:'',
+  city:{n:0,name:'',land:TOWN,ground:GRASS},cities:[],
+  unlisted:{n:0,name:'',land:TOWN,ground:GRASS},    /* what the Brick uses with no city chosen: its time zone's */
+  ours:true};                                       /* the try being told about is the one this page sent */
+const zone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone||'';
+const fill=(t,name)=>t.replace('{name}',()=>name);       /* a name is never read as a pattern */
+const netName=()=>st.ours&&(st.net?st.net.name:st.name)||S.yours;
+
+const el=(t,p={},...k)=>{const e=Object.assign(document.createElement(t),p);e.append(...k);return e};
+const button=(cls,text,onclick)=>el('button',{type:'button',className:cls,textContent:text,onclick});
+const svg=(w,h,s)=>{const t=document.createElement('template');t.innerHTML=`<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${s}</svg>`;return t.content.firstChild};
+const wifi=n=>svg(24,20,['M2.5 7.5a13.5 13.5 0 0 1 19 0','M6 11.2a8.5 8.5 0 0 1 12 0','M9.4 14.6a3.7 3.7 0 0 1 5.2 0'].map((d,i)=>`<path d="${d}" stroke-width="2.4" opacity="${n>=4-i?1:.28}"/>`).join('')+'<circle cx="12" cy="17.6" r="1.5" fill="currentColor" stroke="none"/>');
+const lock=()=>svg(14,16,'<rect x="2" y="7" width="10" height="7.5" rx="2" fill="currentColor" stroke="none"/><path d="M4.4 7V4.8a2.6 2.6 0 0 1 5.2 0V7" stroke-width="1.7"/>');
+const chevron=()=>svg(12,8,'<path d="M1.5 1.5L6 6l4.5-4.5"/>');
+const pin=()=>svg(14,17,'<path d="M7 16S1 10.6 1 6.8a6 6 0 0 1 12 0C13 10.6 7 16 7 16z" stroke-width="1.8"/><circle cx="7" cy="6.8" r="1.8" fill="currentColor" stroke="none"/>');
+const onward=()=>{const s=svg(9,16,'<path d="M1.5 2l6 6-6 6"/>');s.classList.add('fwd');return s};
+const tick=()=>svg(18,14,'<path d="M2 7.5l5 4.5L16 2" stroke="#7aebcc" stroke-width="2.6"/>');
+const eye=shown=>svg(24,24,'<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'+(shown?'':'<path d="M4 20L20 4"/>'));
+
+/* every screen starts with its heading, which a screen reader is taken to */
+function head(title,sub){const h=el('h1',{textContent:title,tabIndex:-1});return sub?[h,el('p',{className:'sub',textContent:sub})]:[h]}
+function show(...parts){$('view').replaceChildren(...parts)}
+function go(step,more={}){const moved=step!==st.step;Object.assign(st,more,{step});render();
+  if(moved){scrollTo(0,0);const f=step==='pass'?$(st.net?'wifi-pw':'net-name'):document.querySelector('h1');if(f)f.focus({preventScroll:true})}}
+
+function cityButton(){const b=$('city'),done=st.step==='done';
+  b.hidden=!st.cities.length||!['pick','pass','done'].includes(st.step)||(done&&(!st.city.name||!st.ours));
+  const name=st.city.name||S.choosecity;
+  b.disabled=done;b.replaceChildren(pin(),el('span',{textContent:name}),...(done?[]:[chevron()]));
+  if(done)b.removeAttribute('aria-label');else b.setAttribute('aria-label',fill(S.change,name))}
+
+function networks(){
+  if(!st.nets)return el('p',{className:'sub',textContent:S.looking});
+  const rows=st.nets.map(n=>{const b=el('button',{type:'button',className:'net',disabled:!!n.unusable},wifi(n.bars),
+      el('i',{textContent:n.name}),el('span',{className:'hide',textContent:', '+S.signal[n.bars-1]}));
+    if(n.unusable)b.append(el('small',{textContent:S.work}));
+    else if(n.open)b.append(el('small',{textContent:S.open}));
+    else b.append(lock(),el('span',{className:'hide',textContent:S.secured}));
+    b.onclick=()=>{if(n.open){st.net=n;st.pw='';connect()}else go('pass',{net:n,pw:'',show:false,bad:false,note:''})};
+    return el('li',{},b)});
+  const other=el('button',{type:'button',className:'net',onclick:()=>go('pass',{net:null,name:'',pw:'',show:false,bad:false,note:''})},
+    el('i',{textContent:S.other}),onward());
+  return el('ul',{className:'group'},...rows,el('li',{},other))}
+
+function passwordOk(){const p=st.pw.length;return!(!st.net&&!st.name)&&!(p>0&&p<8)&&!(st.net&&!st.net.open&&p<8)}
+
+function passScreen(){
+  const input=el('input',{id:'wifi-pw',type:st.show?'text':'password',value:st.pw,placeholder:S.pw,maxLength:64,
+    autocomplete:'off',autocapitalize:'none',spellcheck:false,enterKeyHint:'go'});
+  input.setAttribute('autocorrect','off');input.setAttribute('aria-label',S.pw);
+  const oops=el('p',{className:'oops',id:'oops',textContent:st.note,hidden:!st.note});oops.setAttribute('role','alert');
+  if(st.bad)input.setAttribute('aria-invalid','true');
+  if(st.note)input.setAttribute('aria-describedby','oops');
+  const see=el('button',{type:'button'},eye(st.show)),field=el('div',{className:'box eye'+(st.bad?' bad':'')},input,see);
+  see.setAttribute('aria-label',st.show?S.hide:S.show);
+  see.onclick=()=>{st.show=!st.show;input.type=st.show?'text':'password';see.replaceChildren(eye(st.show));see.setAttribute('aria-label',st.show?S.hide:S.show)};
+  let name=null;
+  if(!st.net){name=el('input',{id:'net-name',value:st.name,placeholder:S.netname,maxLength:32,autocomplete:'off',autocapitalize:'none',spellcheck:false});
+    name.setAttribute('autocorrect','off');name.setAttribute('aria-label',S.netname)}
+  const send=button('go',S.connect,connect);send.id='go';send.disabled=!passwordOk();
+  const typed=()=>{st.pw=input.value;if(name)st.name=name.value;st.bad=false;st.note='';field.classList.remove('bad');oops.hidden=true;
+    input.removeAttribute('aria-invalid');send.disabled=!passwordOk()};
+  const enter=e=>{if(e.key==='Enter'&&passwordOk())connect()};
+  for(const i of[input,name])if(i){i.oninput=typed;i.onkeydown=enter;i.onfocus=()=>setTimeout(above,350)}
+  show(...head(st.bad?S.wrong:S.enter,st.net?st.net.name:S.other),...(name?[el('div',{className:'box'},name)]:[]),field,oops,send,
+    button('text',S.another,()=>go('pick',{bad:false,note:''})),el('p',{className:'foot mid',textContent:S.private}))}
+
+/* Connect stays in view above the keyboard */
+function above(){const b=$('go'),v=window.visualViewport;if(!b||!document.activeElement||document.activeElement.tagName!=='INPUT')return;
+  const room=v?v.height+v.offsetTop:innerHeight,low=b.getBoundingClientRect().bottom+10;if(low>room)scrollBy(0,low-room)}
+if(window.visualViewport)visualViewport.onresize=above;
+
+function cityScreen(){
+  const find=el('input',{type:'search',id:'find',placeholder:S.search,autocomplete:'off'}),list=el('ul',{className:'group'});
+  find.setAttribute('aria-label',S.searchlabel);
+  const plain=t=>t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  const pick=c=>{st.city=c;paint(c);chosen=true;go(st.from)};
+  const row=c=>{const b=el('button',{type:'button',className:'net',onclick:()=>pick(c)},el('i',{textContent:c.n?c.name:S.nocity}));
+    if(c.n===st.city.n){b.append(tick());b.setAttribute('aria-current','true')}return el('li',{},b)};
+  const draw=()=>{const q=plain(find.value.trim());
+    list.replaceChildren(...[st.unlisted].filter(()=>!q).concat(st.cities.filter(c=>plain(c.name).includes(q))).map(row))};
+  find.oninput=draw;draw();
+  show(...head(S.choosecity,S.citywhy),el('div',{className:'box'},find),list,button('text',S.back,()=>go(st.from)))}
+
+function fact(k,v){return el('div',{className:'net'},el('i',{textContent:k}),el('small',{textContent:v}))}
+const clockNow=()=>{const d=new Date;return(d.getHours()%12||12)+':'+String(d.getMinutes()).padStart(2,'0')};
+
+function render(){
+  cityButton();
+  const another=cls=>button(cls,S.another,()=>go('pick',{bad:false,note:''}));
+  /* there is nothing to send again for a try this page did not send */
+  const fail=(title,why)=>show(...head(title,why),another('go'),...(st.ours?[button('text',S.retry,connect)]:[]));
+  switch(st.step){
+  case'pick':show(...head(S.pick),...(st.note?[el('p',{className:'oops mid',textContent:st.note,role:'alert'})]:[]),
+      ...(st.nets&&!st.nets.length?[el('p',{className:'sub',textContent:S.none})]:[]),networks(),
+      el('p',{className:'foot',textContent:S.only}),button('text',S.again,again));break;
+  case'pass':passScreen();break;
+  case'city':cityScreen();break;
+  case'join':{
+    const say=[fill(S.to,netName()),S.checking,S.saving][st.phase];
+    if(!$('live')){show(...head(S.connecting,' '),el('div',{className:'steps',id:'steps'},el('i'),el('i'),el('i')));
+      const p=document.querySelector('.sub');p.id='live';p.setAttribute('role','status');$('steps').setAttribute('aria-hidden','true')}
+    $('live').textContent=say;[...$('steps').children].forEach((e,k)=>e.className=k<st.phase?'ok':k===st.phase?'on':'');break}
+  case'done':{const untimed=st.end==='nointernet',unsaved=st.saved==='no',unsure=!st.saved;
+    show(...head(untimed?S.noclock:S.done,S.close),
+      el('div',{className:'group'},...(st.ours?[fact(S.wifi,netName()),...(st.city.name?[fact(S.city,st.city.name)]:[])]:[]),
+        ...(untimed?[]:[fact(S.time,clockNow())])),
+      ...(untimed?[el('p',{className:'foot',textContent:S.noclockwhy})]:[]),
+      ...(unsaved||unsure?[el('p',{className:'oops',textContent:unsaved?S.unsaved:S.unsure,role:'alert'})]:[]));break}
+  case'nonet':{const why=fill(S.nonetwhy,netName());
+    fail(S.nonet,netName()===S.yours?why[0].toUpperCase()+why.slice(1):why);break}
+  case'notfound':fail(S.notfound,S.notfoundwhy);break;
+  case'failed':fail(S.failed,fill(S.failedwhy,netName()));break;
+  case'closed':show(...head(S.closed,S.closedwhy));break;
+  case'gone':show(...head(S.gone,S.gonewhy));break;
+  }}
+
+/* ------------------------------------------------------------------ talking to the Brick */
+
+/* a request that hangs counts as one that did not arrive */
+async function ask(url,options){const c=new AbortController,t=setTimeout(()=>c.abort(),4000);
+  try{const r=await fetch(url,{cache:'no-store',signal:c.signal,...options});return await r.json()}finally{clearTimeout(t)}}
+const post=(url,body)=>ask(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
+
+let looking=0,chosen=false;
+/* this page's own number: the Brick's status names whose try it is about */
+const me=String(crypto.getRandomValues(new Uint32Array(1))[0]||1);
+async function look(tries){const mine=++looking;let j=null;
+  try{j=await ask('/networks')}catch(e){}
+  if(mine!==looking)return;
+  if(j&&j.ready){st.nets=j.list;if(st.step==='pick')render();return}
+  if(tries<15)setTimeout(()=>{if(mine===looking)look(tries+1)},1000);
+  else{st.nets=[];if(st.step==='pick')render()}}
+async function again(){looking++;st.nets=null;st.note='';render();try{await post('/scan','')}catch(e){}setTimeout(()=>look(0),2500)}
+
+let timer=0,misses=0,joined=false,waited=0;
+async function connect(){
+  clearTimeout(timer);misses=0;joined=false;waited=0;
+  const body=new URLSearchParams({ssid:st.net?st.net.name:st.name,pass:st.pw,tz:zone(),off:String(-new Date().getTimezoneOffset()),city:String(st.city.n),id:me});
+  const passStep=note=>go('pass',{note,bad:false});
+  go('join',{phase:0,note:'',bad:false,end:'',saved:'',ours:true});
+  try{const j=await post('/connect',body.toString());
+    if(!j.ok){if(st.net&&st.net.open)go('pick',{note:j.error});else passStep(j.error);return}}
+  catch(e){/* the answer may be lost though the request arrived: the status tells */}
+  timer=setTimeout(watch,900)}
+
+function finish(){clearTimeout(timer);
+  const end=()=>{go('done');if(st.saved!=='yes')timer=setTimeout(()=>recheck(30),2000)};
+  if(st.saved==='yes'){st.phase=3;render();timer=setTimeout(end,700)}else end()}
+
+/* not heard to be saved: the Brick goes on trying, so the page goes on asking for a while */
+async function recheck(left){const mine=timer;let j=null;
+  try{j=await ask('/status')}catch(e){}
+  if(mine!==timer||st.step!=='done')return;
+  if(j&&j.stage==='done'&&(j.by===me)===st.ours&&j.saved==='yes'){st.saved='yes';render();return}
+  if(left>1)timer=setTimeout(()=>recheck(left-1),2000)}
+
+async function watch(){
+  let j;
+  try{j=await ask('/status');misses=0}
+  catch(e){if(++misses>8){if(joined)finish();else go('gone')}else timer=setTimeout(watch,900);return}
+  if(['trying','checking','done','failed'].includes(j.stage))st.ours=j.by===me;
+  if(j.stage==='done'){joined=true;st.end=j.fail;st.saved=j.saved;
+    /* the last bar fills when the Brick has saved, or has said it could not */
+    if(j.saved||++waited>5){finish();return}
+    go('join',{phase:2})}
+  else if(j.stage==='failed'){
+    if(j.fail==='password'&&st.ours){if(st.net&&st.net.open){go('failed')}else go('pass',{bad:true,note:S.why})}
+    else go(j.fail==='nointernet'?'nonet':j.fail==='notfound'?'notfound':'failed');return}
+  else if(j.stage==='off'){if(joined)finish();else go('closed');return}
+  /* still waiting: the request never reached the Brick, so the form comes back */
+  else if(j.stage==='waiting'||j.stage==='page'){if(st.net&&st.net.open)go('pick',{note:S.unsent});else go('pass',{note:S.unsent});return}
+  else go('join',{phase:j.stage==='checking'?1:0});
+  timer=setTimeout(watch,900)}
+
+async function cities(tries){
+  try{const j=await ask('/cities?tz='+encodeURIComponent(zone()));
+    st.cities=j.list.map(c=>({n:c[0],name:c[1],land:c.length>2?c[2]:TOWN,ground:c.length>3?c[3]:GRASS}));
+    const mine=st.cities.find(c=>c.n===j.mine),of=st.cities.find(c=>c.n===j.zone);
+    if(of)st.unlisted={...of,n:0};
+    /* sent already: what was sent stands, and with no city sent the Brick uses the time zone's */
+    if(['join','done'].includes(st.step)){if(of&&!st.city.n){st.city=st.unlisted;paint(st.city)}}
+    else if(mine&&!chosen){st.city=mine;paint(mine)}
+    if(st.step==='done')render();else cityButton()}
+  catch(e){if(tries<3)setTimeout(()=>cities(tries+1),1500)}}
+
+$('city').onclick=()=>{st.from=st.step;go('city')};
+
+/* the Brick is calm: it looks about, looks closely while connecting, waits on a failure, is glad at the end */
+function face(){
+  const t=now,move=calm.matches?0:1;
+  if(st.step==='join')return['focus',move*round(2*sin(t*1.6))];
+  if(['nonet','notfound','failed','closed','gone'].includes(st.step)||st.bad)return['wait',0];
+  if(st.step==='done')return['happy',0];
+  return[move&&t%3.7>3.55?'blink':'rest',move*round(2*sin(t*.7))]}
+const sky=$('sky').getContext('2d'),frame=document.createElement('canvas');frame.width=frame.height=466;
+function animate(){
+  now=performance.now()/1000;
+  g=frame.getContext('2d');g.drawImage(still,0,0);
+  brick(C,334,6,calm.matches?0:-.01*sin(now*1.7),...face());
+  sky.drawImage(frame,0,62,466,340,0,0,466,340)}
+
+document.documentElement.lang=S.lang;document.documentElement.dir=S.dir;
+$('sky').setAttribute('aria-label',S.scene);
+paint(st.city);animate();setInterval(animate,66);setInterval(()=>paint(st.city),60000);
+render();look(0);cities(0);
+/* opened again while the Brick is busy with a try: show that, not the list */
+ask('/status').then(j=>{if(st.step==='pick'&&['trying','checking','done'].includes(j.stage)){go('join',{phase:j.stage==='checking'?1:0,ours:j.by===me});watch()}}).catch(()=>{});
+</script>
+</body>
+</html>
