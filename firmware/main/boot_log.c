@@ -20,7 +20,7 @@
 #define NAMESPACE "boot"
 #define KEY "restarts"
 #define KEY_BATTERY "history"
-#define KEY_BATTERY_OLD "battery"   /* where 0.9.20 and before keep it: taken in, then erased */
+#define KEY_BATTERY_OLD "battery"   /* where 0.9.20 and before keep it: read here, never written */
 
 /*
  * What is going on, each in one word that carries its own check (the word and its opposite), since
@@ -38,19 +38,15 @@ static restarts_t s_list;
 static drain_t *s_drain;            /* in PSRAM; NULL when there was no room */
 static drain_run_t s_run;
 static bool s_drain_read;           /* the kept history is in s_drain, or there is none */
+static drain_t *s_older;            /* in PSRAM: an earlier version's list, if it has been written since */
 
 static uint32_t checked(uint16_t value) { return value | (uint32_t)(uint16_t)~value << 16; }
 static bool reads(uint32_t word) { return (uint16_t)word == (uint16_t)~(word >> 16); }
 
-/* One kept list into "list", empty if there is none. False on any other error: it is asked again. */
-static bool list_read(nvs_handle_t h, const char *key, drain_t *list)
+/* The list is there, or there is none, or one too long to be ours. Any other error: asked again. */
+static bool settled(esp_err_t err)
 {
-    size_t len = sizeof *list;
-    const esp_err_t err = nvs_get_blob(h, key, list, &len);
-    /* none there, or one too long to be ours: nothing to keep */
-    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND && err != ESP_ERR_NVS_INVALID_LENGTH) return false;
-    drain_open(list, err == ESP_OK ? len : 0);
-    return true;
+    return err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND || err == ESP_ERR_NVS_INVALID_LENGTH;
 }
 
 /* The kept history goes in front of what has been noted since the start. Until it has been read nothing
@@ -60,11 +56,23 @@ static void drain_load(nvs_handle_t h)
     if (!s_drain || s_drain_read) return;
     drain_t *kept = heap_caps_calloc(1, sizeof *kept, MALLOC_CAP_SPIRAM);
     drain_t *theirs = heap_caps_calloc(1, sizeof *theirs, MALLOC_CAP_SPIRAM);
-    if (kept && theirs && list_read(h, KEY_BATTERY, kept) && list_read(h, KEY_BATTERY_OLD, theirs)) {
-        drain_take(kept, theirs);
-        drain_append(kept, s_drain);
-        memcpy(s_drain, kept, sizeof *kept);
-        s_drain_read = true;
+    if (kept && theirs) {
+        size_t len = sizeof *kept, their_len = sizeof *theirs;
+        const esp_err_t err = nvs_get_blob(h, KEY_BATTERY, kept, &len);
+        const esp_err_t their_err = nvs_get_blob(h, KEY_BATTERY_OLD, theirs, &their_len);
+        const bool first = err == ESP_ERR_NVS_NOT_FOUND;        /* no list of this version yet */
+        if (settled(err) && (!first || settled(their_err))) {
+            drain_open(kept, err == ESP_OK ? len : 0);
+            drain_open(theirs, their_err == ESP_OK ? their_len : 0);
+            if (first) drain_begin(kept, theirs);
+            drain_append(kept, s_drain);
+            memcpy(s_drain, kept, sizeof *kept);
+            s_drain_read = true;
+            if (drain_written_since(s_drain, theirs)) {
+                s_older = theirs;
+                theirs = NULL;
+            }
+        }
     }
     heap_caps_free(theirs);
     heap_caps_free(kept);
@@ -150,20 +158,20 @@ void boot_log_battery(const drain_in_t *in)
         drain_load(h);
         err = s_drain_read ? nvs_set_blob(h, KEY_BATTERY, s_drain, drain_len(s_drain)) : ESP_FAIL;
         if (err == ESP_OK) err = nvs_commit(h);
-        /* An earlier version's lines are kept here now, and the list says which: erased only after that,
-           and the list written once more to say it is gone */
-        if (err == ESP_OK && s_drain->taken) {
-            err = nvs_erase_key(h, KEY_BATTERY_OLD);
-            if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
-            if (err == ESP_OK) err = nvs_commit(h);
-            if (err == ESP_OK && drain_erased(s_drain))
-                err = nvs_set_blob(h, KEY_BATTERY, s_drain, drain_len(s_drain));
-            if (err == ESP_OK) err = nvs_commit(h);
-        }
         nvs_close(h);
     }
     if (err == ESP_OK) s_run.unsaved = false;
     else ESP_LOGW("battery", "not kept, error %d", err);
+}
+
+static void battery_say(const drain_t *d)
+{
+    char line[160];
+    for (int i = 0; i < d->n; i++) {
+        drain_words(&d->line[i], line, sizeof line);
+        ESP_LOGI("battery", "%s", line);
+    }
+    if (drain_summary(d, line, sizeof line)) ESP_LOGI("battery", "%s", line);
 }
 
 void boot_log_say(void)
@@ -187,9 +195,9 @@ void boot_log_say(void)
         ESP_LOGI("restarts", "power chip: %s", line);
     }
     if (!s_drain) return;
-    for (int i = 0; i < s_drain->n; i++) {
-        drain_words(&s_drain->line[i], line, sizeof line);
-        ESP_LOGI("battery", "%s", line);
+    battery_say(s_drain);
+    if (s_older) {
+        ESP_LOGI("battery", "and the list 0.9.20 or before keeps, written since:");
+        battery_say(s_older);
     }
-    if (drain_summary(s_drain, line, sizeof line)) ESP_LOGI("battery", "%s", line);
 }
