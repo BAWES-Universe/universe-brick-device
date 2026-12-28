@@ -27,8 +27,8 @@ bool sleeper_sleepy(void);          /* any task: sleep is allowed, so look at th
 void sleeper_say(void);
 /* How long the chip has slept since the last call, in ms. */
 uint32_t sleeper_take_slept(void);
-/* How many times it woke since the last call. */
-uint32_t sleeper_take_wakes(void);
+/* How long sleep was allowed since the last call, in ms, and how often the chip woke in that time. */
+uint32_t sleeper_take_allowed(uint32_t *wakes);
 
 /* For a task that waits between looks while the chip may sleep: up to the next shared beat
    (core/nap.h), in ms or in ticks. The period is a multiple of the beat. */

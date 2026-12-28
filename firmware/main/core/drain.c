@@ -54,12 +54,27 @@ void drain_append(drain_t *kept, const drain_t *since)
     for (int i = 0; i < since->n; i++) add(kept, &since->line[i]);
 }
 
+void drain_take(drain_t *kept, const drain_t *theirs)
+{
+    for (int from = 0; from + theirs->n <= kept->n; from++) {
+        int i = 0;
+        for (; i < theirs->n; i++) {
+            const drain_line_t *a = &kept->line[from + i], *b = &theirs->line[i];
+            if (a->at != b->at || a->percent != b->percent || a->lit != b->lit || a->slept != b->slept
+                || a->flags != b->flags)
+                break;
+        }
+        if (i == theirs->n) return;
+    }
+    drain_append(kept, theirs);
+}
+
 bool drain_step(drain_t *d, drain_run_t *run, const drain_in_t *in)
 {
     run->ms = add_ms(run->ms, in->gap_ms);
     run->lit_ms = add_ms(run->lit_ms, in->lit ? in->gap_ms : 0);
     run->slept_ms = add_ms(run->slept_ms, in->slept_ms);
-    run->sleepy_ms = add_ms(run->sleepy_ms, in->sleepy ? in->gap_ms : 0);
+    run->sleepy_ms = add_ms(run->sleepy_ms, in->sleepy_ms);
     run->wakes = add_ms(run->wakes, in->wakes);
     if (in->percent < 0 || in->percent > 100) return false;
 

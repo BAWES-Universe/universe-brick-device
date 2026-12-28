@@ -20,7 +20,7 @@
 #define NAMESPACE "boot"
 #define KEY "restarts"
 #define KEY_BATTERY "history"
-#define KEY_BATTERY_OLD "battery"   /* where 0.9.20 and before kept it: read once, and left for them */
+#define KEY_BATTERY_OLD "battery"   /* where 0.9.20 and before keep it: taken in, then erased */
 
 /*
  * What is going on, each in one word that carries its own check (the word and its opposite), since
@@ -38,9 +38,21 @@ static restarts_t s_list;
 static drain_t *s_drain;            /* in PSRAM; NULL when there was no room */
 static drain_run_t s_run;
 static bool s_drain_read;           /* the kept history is in s_drain, or there is none */
+static bool s_old_taken;            /* and an earlier version's lines too: theirs to be erased */
 
 static uint32_t checked(uint16_t value) { return value | (uint32_t)(uint16_t)~value << 16; }
 static bool reads(uint32_t word) { return (uint16_t)word == (uint16_t)~(word >> 16); }
+
+/* One kept list into "list", empty if there is none. False on any other error: it is asked again. */
+static bool list_read(nvs_handle_t h, const char *key, drain_t *list)
+{
+    size_t len = sizeof *list;
+    const esp_err_t err = nvs_get_blob(h, key, list, &len);
+    /* none there, or one too long to be ours: nothing to keep */
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND && err != ESP_ERR_NVS_INVALID_LENGTH) return false;
+    drain_open(list, err == ESP_OK ? len : 0);
+    return true;
+}
 
 /* The kept history goes in front of what has been noted since the start. Until it has been read nothing
    is written over it. */
@@ -48,20 +60,15 @@ static void drain_load(nvs_handle_t h)
 {
     if (!s_drain || s_drain_read) return;
     drain_t *kept = heap_caps_calloc(1, sizeof *kept, MALLOC_CAP_SPIRAM);
-    if (!kept) return;
-    size_t len = sizeof *kept;
-    esp_err_t err = nvs_get_blob(h, KEY_BATTERY, kept, &len);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {     /* none from this version yet: an earlier one's */
-        len = sizeof *kept;
-        err = nvs_get_blob(h, KEY_BATTERY_OLD, kept, &len);
-    }
-    /* none there, or one too long to be ours: nothing to keep. Any other error: asked again */
-    if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND || err == ESP_ERR_NVS_INVALID_LENGTH) {
-        drain_open(kept, err == ESP_OK ? len : 0);
+    drain_t *theirs = heap_caps_calloc(1, sizeof *theirs, MALLOC_CAP_SPIRAM);
+    if (kept && theirs && list_read(h, KEY_BATTERY, kept) && list_read(h, KEY_BATTERY_OLD, theirs)) {
+        drain_take(kept, theirs);
+        s_old_taken = theirs->n > 0;
         drain_append(kept, s_drain);
         memcpy(s_drain, kept, sizeof *kept);
         s_drain_read = true;
     }
+    heap_caps_free(theirs);
     heap_caps_free(kept);
 }
 
@@ -145,6 +152,12 @@ void boot_log_battery(const drain_in_t *in)
         drain_load(h);
         err = s_drain_read ? nvs_set_blob(h, KEY_BATTERY, s_drain, drain_len(s_drain)) : ESP_FAIL;
         if (err == ESP_OK) err = nvs_commit(h);
+        if (err == ESP_OK && s_old_taken) {     /* only once they are kept here */
+            err = nvs_erase_key(h, KEY_BATTERY_OLD);
+            if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+            if (err == ESP_OK) err = nvs_commit(h);
+            if (err == ESP_OK) s_old_taken = false;
+        }
         nvs_close(h);
     }
     if (err == ESP_OK) s_run.unsaved = false;

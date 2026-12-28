@@ -57,8 +57,8 @@ typedef struct {
 typedef struct {
     uint32_t gap_ms;        /* since the last look */
     uint32_t slept_ms;      /* of it, asleep */
-    uint32_t wakes;         /* and how often it woke */
-    bool sleepy;            /* it is allowed to sleep */
+    uint32_t sleepy_ms;     /* of it, allowed to sleep */
+    uint32_t wakes;         /* and how often it woke in that time */
     bool lit;
     bool cable;
     int percent;            /* -1: not known, and then nothing is written */
@@ -71,6 +71,9 @@ typedef struct {
 bool drain_open(drain_t *d, size_t len);
 /* The lines noted while the kept list could not be read go after it */
 void drain_append(drain_t *kept, const drain_t *since);
+/* The list an earlier version kept under its own name, which may have been written again since a
+   return to it: put after kept, unless kept holds it already (a save cut short leaves it in both). */
+void drain_take(drain_t *kept, const drain_t *theirs);
 /* The bytes of it worth keeping */
 static inline size_t drain_len(const drain_t *d) { return offsetof(drain_t, line) + d->n * sizeof d->line[0]; }
 /* One look. True when a line was added: the list is to be kept. */

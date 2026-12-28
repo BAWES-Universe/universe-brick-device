@@ -1007,11 +1007,13 @@ void app_main(void)
         /* a speaker gone for good plays nothing, song or tone */
         const nap_in_t nap = { .song = audio_ready() && music_playing(), .sound = audio_ready() && sound_busy(), .talk = open };
         sleeper_look(nap, s_put_off);
+        uint32_t wakes;
+        const uint32_t sleepy_ms = sleeper_take_allowed(&wakes);
         const drain_in_t drain = {
             .gap_ms = (uint32_t)((now - looked_at) / 1000),
             .slept_ms = sleeper_take_slept(),
-            .wakes = sleeper_take_wakes(),
-            .sleepy = sleeper_sleepy(),
+            .wakes = wakes,
+            .sleepy_ms = sleepy_ms,
             .lit = !s_asleep,
             .cable = cable,
             .percent = s_charge.known ? s_charge.percent : -1,

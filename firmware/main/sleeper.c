@@ -39,6 +39,8 @@ static nap_t s_nap;
 static bool s_lit = true;
 static bool s_touch_wakes;
 static atomic_bool s_sleepy;
+/* under s_mutex: the time sleep was allowed that has not been asked for, and when it was last added up */
+static int64_t s_allowed_us, s_allowed_from;
 static atomic_uint s_slept_us_low;          /* added up in the sleep path, taken by the main task */
 static atomic_uint s_wakes;
 static atomic_uint s_phase;                 /* when a beat fell, in ms */
@@ -193,6 +195,7 @@ static void stay_awake(void)
     esp_pm_lock_acquire(s_awake);
     light_sleep(false);
     atomic_store(&s_sleepy, false);
+    s_allowed_us += esp_timer_get_time() - s_allowed_from;
     buttons_nap(false);
     if (s_touch_wakes) touch_nap(false);
     s_touch_wakes = false;
@@ -248,6 +251,7 @@ void sleeper_look(nap_in_t in, bool off)
             if (touch) touch_nap(true);
             s_touch_wakes = touch;
             atomic_store(&s_sleepy, true);
+            s_allowed_from = esp_timer_get_time();
             buttons_nap(true);
             esp_pm_lock_release(s_awake);
         } else if (touch != s_touch_wakes) {
@@ -270,7 +274,22 @@ void sleeper_say(void)
     xSemaphoreGive(s_mutex);
 }
 
-uint32_t sleeper_take_wakes(void) { return atomic_exchange(&s_wakes, 0); }
+uint32_t sleeper_take_allowed(uint32_t *wakes)
+{
+    *wakes = 0;
+    if (!s_awake) return 0;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (atomic_load(&s_sleepy)) {
+        const int64_t now = esp_timer_get_time();
+        s_allowed_us += now - s_allowed_from;
+        s_allowed_from = now;
+    }
+    *wakes = atomic_exchange(&s_wakes, 0);
+    const uint32_t ms = (uint32_t)(s_allowed_us / 1000);
+    s_allowed_us %= 1000;
+    xSemaphoreGive(s_mutex);
+    return ms;
+}
 
 uint32_t sleeper_beat_ms(uint32_t period_ms)
 {

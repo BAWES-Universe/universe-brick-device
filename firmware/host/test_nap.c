@@ -238,7 +238,7 @@ static void rates(void)
     CHECK(!drain_open(&d, 0));
     /* 15 minutes allowed to sleep, waking five times a second */
     for (int i = 0; i < 901; i++) {
-        const drain_in_t in = { .gap_ms = 1000, .slept_ms = 950, .wakes = 5, .sleepy = true, .percent = 80,
+        const drain_in_t in = { .gap_ms = 1000, .slept_ms = 950, .wakes = 5, .sleepy_ms = 1000, .percent = 80,
                                 .at = ++at, .time_known = true };
         drain_step(&d, &run_, &in);
     }
@@ -254,6 +254,13 @@ static void rates(void)
         drain_step(&d, &run_, &in);
     }
     CHECK(d.n == 3 && d.line[2].rate == DRAIN_NO_RATE);
+    /* sleep allowed for half of each look: the wakes are counted against that half */
+    for (int i = 0; i < 901; i++) {
+        const drain_in_t in = { .gap_ms = 1000, .sleepy_ms = 500, .wakes = 5, .percent = 78, .at = ++at,
+                                .time_known = true };
+        drain_step(&d, &run_, &in);
+    }
+    CHECK(d.n == 4 && d.line[3].rate == 100);
 
     static drain_t back;                /* a line is kept and read with its figure */
     memcpy(&back, &d, drain_len(&d));
@@ -270,6 +277,28 @@ static void rates(void)
     }
     len = old_list(&was);
     CHECK(!drain_open(&was, len - 1) && was.n == 0);
+
+    /* an earlier version's list is taken in once */
+    static drain_t mine, theirs;
+    drain_open(&mine, 0);
+    drain_open(&theirs, 0);
+    mine.n = 1, mine.line[0] = (drain_line_t){ .at = 5, .percent = 90, .rate = 50 };
+    theirs.n = 2;
+    theirs.line[0] = (drain_line_t){ .at = 7, .percent = 80, .rate = DRAIN_NO_RATE };
+    theirs.line[1] = (drain_line_t){ .at = 8, .percent = 79, .rate = DRAIN_NO_RATE };
+    drain_take(&mine, &theirs);
+    CHECK(mine.n == 3 && mine.line[0].rate == 50 && mine.line[1].at == 7 && mine.line[2].at == 8);
+    drain_take(&mine, &theirs);             /* it could not be erased: not a second time */
+    CHECK(mine.n == 3);
+    mine.line[mine.n++] = (drain_line_t){ .at = 9 };
+    drain_take(&mine, &theirs);             /* nor with newer lines behind it */
+    CHECK(mine.n == 4);
+    theirs.line[1].percent = 78;            /* written again since: taken */
+    drain_take(&mine, &theirs);
+    CHECK(mine.n == 6 && mine.line[5].percent == 78);
+    theirs.n = 0;
+    drain_take(&mine, &theirs);
+    CHECK(mine.n == 6);
 }
 
 int main(void)
