@@ -278,22 +278,6 @@ static void rates(void)
     len = old_list(&was);
     CHECK(!drain_open(&was, len - 1) && was.n == 0);
 
-    /* the first list of this version begins from an earlier one's, and knows if that is written again */
-    static drain_t mine, theirs;
-    drain_open(&mine, 0);
-    drain_open(&theirs, 0);
-    CHECK(!drain_written_since(&mine, &theirs));        /* there is none */
-    theirs.n = 2;
-    theirs.line[0] = (drain_line_t){ .at = 7, .percent = 80, .rate = DRAIN_NO_RATE };
-    theirs.line[1] = (drain_line_t){ .at = 8, .percent = 79, .rate = DRAIN_NO_RATE };
-    drain_begin(&mine, &theirs);
-    CHECK(mine.n == 2 && mine.line[0].at == 7 && mine.line[1].at == 8);
-    memcpy(&back, &mine, drain_len(&mine));
-    CHECK(drain_open(&back, drain_len(&mine)) && !drain_written_since(&back, &theirs));
-    theirs.line[theirs.n++] = (drain_line_t){ .at = 9 };
-    CHECK(drain_written_since(&back, &theirs));
-    theirs.n = 1;                                       /* started afresh, with a line like one taken */
-    CHECK(drain_written_since(&back, &theirs));
 }
 
 int main(void)

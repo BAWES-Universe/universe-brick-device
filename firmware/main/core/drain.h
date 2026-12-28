@@ -42,7 +42,6 @@ typedef struct {
 
 typedef struct {
     uint16_t mark, n;
-    uint32_t older;     /* a sum of the earlier version's list these lines began from */
     drain_line_t line[DRAIN_MOST];      /* oldest first */
 } drain_t;
 
@@ -72,11 +71,6 @@ typedef struct {
 bool drain_open(drain_t *d, size_t len);
 /* The lines noted while the kept list could not be read go after it */
 void drain_append(drain_t *kept, const drain_t *since);
-/* The first list of this version begins from the one an earlier version keeps under its own name,
-   which is left as it is */
-void drain_begin(drain_t *kept, const drain_t *theirs);
-/* True when that list says other things than the ones taken: an earlier version has run since */
-bool drain_written_since(const drain_t *kept, const drain_t *theirs);
 /* The bytes of it worth keeping */
 static inline size_t drain_len(const drain_t *d) { return offsetof(drain_t, line) + d->n * sizeof d->line[0]; }
 /* One look. True when a line was added: the list is to be kept. */

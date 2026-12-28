@@ -38,7 +38,7 @@ static restarts_t s_list;
 static drain_t *s_drain;            /* in PSRAM; NULL when there was no room */
 static drain_run_t s_run;
 static bool s_drain_read;           /* the kept history is in s_drain, or there is none */
-static drain_t *s_older;            /* in PSRAM: an earlier version's list, if it has been written since */
+static drain_t *s_older;            /* in PSRAM: the list an earlier version keeps, if there is one */
 
 static uint32_t checked(uint16_t value) { return value | (uint32_t)(uint16_t)~value << 16; }
 static bool reads(uint32_t word) { return (uint16_t)word == (uint16_t)~(word >> 16); }
@@ -64,11 +64,11 @@ static void drain_load(nvs_handle_t h)
         if (settled(err) && (!first || settled(their_err))) {
             drain_open(kept, err == ESP_OK ? len : 0);
             drain_open(theirs, their_err == ESP_OK ? their_len : 0);
-            if (first) drain_begin(kept, theirs);
+            if (first) drain_append(kept, theirs);    /* this one begins from that one */
             drain_append(kept, s_drain);
             memcpy(s_drain, kept, sizeof *kept);
             s_drain_read = true;
-            if (drain_written_since(s_drain, theirs)) {
+            if (theirs->n) {                          /* said as well: it may have run again */
                 s_older = theirs;
                 theirs = NULL;
             }
@@ -197,7 +197,7 @@ void boot_log_say(void)
     if (!s_drain) return;
     battery_say(s_drain);
     if (s_older) {
-        ESP_LOGI("battery", "and the list 0.9.20 or before keeps, written since:");
+        ESP_LOGI("battery", "and the list 0.9.20 or before keeps:");
         battery_say(s_older);
     }
 }

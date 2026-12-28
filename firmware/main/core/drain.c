@@ -13,11 +13,11 @@ typedef struct {        /* a line as DRAIN_OLD_MARK has them */
 
 bool drain_open(drain_t *d, size_t len)
 {
-    const size_t old_head = offsetof(drain_t, older);       /* the mark and the count, and then lines */
-    if (len >= old_head && len <= sizeof *d && d->n <= DRAIN_MOST) {
+    const size_t head = offsetof(drain_t, line);
+    if (len >= head && len <= sizeof *d && d->n <= DRAIN_MOST) {
         if (d->mark == DRAIN_MARK && len == drain_len(d)) return true;
-        if (d->mark == DRAIN_OLD_MARK && len == old_head + d->n * sizeof(old_line_t)) {
-            const uint8_t *from = (const uint8_t *)d + old_head;
+        if (d->mark == DRAIN_OLD_MARK && len == head + d->n * sizeof(old_line_t)) {
+            const uint8_t *from = (const uint8_t *)d + head;
             for (int i = (int)d->n - 1; i >= 0; i--) {      /* from the last: each moves further on */
                 old_line_t o;
                 memcpy(&o, from + i * sizeof o, sizeof o);
@@ -25,7 +25,6 @@ bool drain_open(drain_t *d, size_t len)
                                              .flags = o.flags, .rate = DRAIN_NO_RATE };
             }
             d->mark = DRAIN_MARK;
-            d->older = 0;                   /* where the first lines were */
             return true;
         }
     }
@@ -53,30 +52,6 @@ static void add(drain_t *d, const drain_line_t *l)
 void drain_append(drain_t *kept, const drain_t *since)
 {
     for (int i = 0; i < since->n; i++) add(kept, &since->line[i]);
-}
-
-/* What the lines of d say, their rates left out: an earlier version's have none */
-static uint32_t sum_of(const drain_t *d)
-{
-    uint32_t sum = 2166136261u;
-    for (int i = 0; i < d->n; i++) {
-        const drain_line_t *l = &d->line[i];
-        sum = (sum ^ l->at) * 16777619u;
-        sum = (sum ^ (l->percent | (uint32_t)l->lit << 8 | (uint32_t)l->slept << 16 | (uint32_t)l->flags << 24))
-              * 16777619u;
-    }
-    return sum;
-}
-
-void drain_begin(drain_t *kept, const drain_t *theirs)
-{
-    drain_append(kept, theirs);
-    kept->older = sum_of(theirs);
-}
-
-bool drain_written_since(const drain_t *kept, const drain_t *theirs)
-{
-    return theirs->n && sum_of(theirs) != kept->older;
 }
 
 bool drain_step(drain_t *d, drain_run_t *run, const drain_in_t *in)
