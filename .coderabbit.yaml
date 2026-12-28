@@ -18,3 +18,15 @@ reviews:
     - "!firmware/main/setup_page_data.h"
     # written by the build
     - "!firmware/sdkconfig.final"
+    # TEMPORARY, remove before merge: first of two review passes, the board's own code (100-file limit)
+    - "!firmware/host/**"
+    - "!firmware/test_emu/**"
+    - "!firmware/tools/**"
+    - "!docs/**"
+    - "!**/README.md"
+    - "!**/.gitignore"
+    - "!firmware/dependencies.lock"
+    - "!firmware/sdkconfig.defaults"
+    - "!**/*.woff2"
+    - "!**/OFL.txt"
+    - "!**/*.bin"
