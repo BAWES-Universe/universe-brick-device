@@ -165,11 +165,14 @@ void boot_log_battery(const drain_in_t *in)
     if (err == ESP_OK) {
         drain_load(h);
         rates_load(h);
-        err = s_drain_read && (s_rates_read || !s_rates) ? ESP_OK : ESP_FAIL;
-        /* the rates first: a line is never kept without the figure that goes with it */
-        if (err == ESP_OK && s_rates && s_rates->n) err = nvs_set_blob(h, KEY_RATES, s_rates, drain_rates_len(s_rates));
-        if (err == ESP_OK) err = nvs_set_blob(h, KEY_BATTERY, s_drain, drain_len(s_drain));
+        /* The rates first, so that a power cut leaves an unused rate, not a line without its own. Rates
+           that cannot be read or written do not hold back the lines. */
+        esp_err_t rates = s_rates_read || !s_rates ? ESP_OK : ESP_FAIL;
+        if (s_drain_read && s_rates_read && s_rates->n)
+            rates = nvs_set_blob(h, KEY_RATES, s_rates, drain_rates_len(s_rates));
+        err = s_drain_read ? nvs_set_blob(h, KEY_BATTERY, s_drain, drain_len(s_drain)) : ESP_FAIL;
         if (err == ESP_OK) err = nvs_commit(h);
+        if (err == ESP_OK) err = rates;     /* tried again until they are kept too */
         nvs_close(h);
     }
     if (err == ESP_OK) s_run.unsaved = false;
