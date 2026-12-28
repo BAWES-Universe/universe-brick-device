@@ -24,6 +24,20 @@ static void forget(wake_t *w, float x, float y, float z)
     }
 }
 
+/* held this way for this long: the history moves on by as much */
+static void remember(wake_t *w, float x, float y, float z, float s)
+{
+    w->since_past += s;
+    for (int i = 0; i < WAKE_PAST && w->since_past >= PAST_S; i++) {
+        w->since_past -= PAST_S;
+        w->past[w->at][0] = (int8_t)lroundf(x * 127);
+        w->past[w->at][1] = (int8_t)lroundf(y * 127);
+        w->past[w->at][2] = (int8_t)lroundf(z * 127);
+        w->at = (w->at + 1) % WAKE_PAST;
+    }
+    if (w->since_past >= PAST_S) w->since_past = 0;     /* a gap longer than all that is remembered */
+}
+
 int wake_feed(wake_t *w, float ax, float ay, float az, float dt)
 {
     if (!isfinite(ax) || !isfinite(ay) || !isfinite(az) || !(dt > 0)) return 0;
@@ -64,6 +78,8 @@ int wake_feed(wake_t *w, float ax, float ay, float az, float dt)
         w->told = false;
     }
 
+    /* time that readings were missed comes first, so that what was held before it is as old as it is */
+    if (gone > dt) remember(w, x, y, z, gone - dt);
     int lift = 0;
     if (!w->told && w->held_s >= LIFT_HELD_S) {
         /* was it held some other way not long before it came to rest? */
@@ -77,15 +93,6 @@ int wake_feed(wake_t *w, float ax, float ay, float az, float dt)
             forget(w, x, y, z);
         }
     }
-    /* by the time that has gone by, so that what was held before readings were missed is as old as it is */
-    w->since_past += gone;
-    for (int i = 0; i < WAKE_PAST && w->since_past >= PAST_S; i++) {
-        w->since_past -= PAST_S;
-        w->past[w->at][0] = (int8_t)lroundf(x * 127);
-        w->past[w->at][1] = (int8_t)lroundf(y * 127);
-        w->past[w->at][2] = (int8_t)lroundf(z * 127);
-        w->at = (w->at + 1) % WAKE_PAST;
-    }
-    if (w->since_past >= PAST_S) w->since_past = 0;     /* a gap longer than all that is remembered */
+    remember(w, x, y, z, dt);
     return lift;
 }

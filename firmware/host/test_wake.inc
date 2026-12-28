@@ -208,10 +208,27 @@ static int lifted_after(float gap_s)
     return lift;
 }
 
+/* turned a while ago and only now coming to rest: readings missed just then still count as time gone,
+   so a turn that is by now too old is not taken for a lift */
+static int lifted_late(float gap_s)
+{
+    static wake_t k;
+    wake_init(&k);
+    const v3_t was = held(80), is = held(30);
+    for (int i = 0; i < 200; i++) wake_feed(&k, was.x, was.y, was.z, .01f);
+    for (int i = 0; i < 100; i++) wake_feed(&k, is.x * 1.3f, is.y * 1.3f, is.z * 1.3f, .01f);  /* jolting */
+    for (int i = 0; i < 100 && k.held_s < .2f; i++) wake_feed(&k, is.x, is.y, is.z, .01f);
+    int lift = wake_feed(&k, is.x, is.y, is.z, gap_s);
+    for (int i = 0; i < 100 && !lift; i++) lift = wake_feed(&k, is.x, is.y, is.z, .01f);
+    return lift;
+}
+
 static void test_wake_tracks(void)
 {
     CHECK(lifted_after(.01f) == 1, "no lift with no reading missed");
     CHECK(lifted_after(3) == 0, "a lift told three seconds late");
+    CHECK(lifted_late(.01f) == 1, "no lift for a turn made a second and a half before");
+    CHECK(lifted_late(.5f) == 0, "an old turn told as a lift after half a second without readings");
 
     static const struct { const char *name; wake_track_t at; } track[] = {
         { "walking, trouser pocket", pocket_walk }, { "walking, bag", bag_walk }, { "stairs", pocket_stairs },
