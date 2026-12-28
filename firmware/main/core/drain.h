@@ -42,6 +42,10 @@ typedef struct {
 
 typedef struct {
     uint16_t mark, n;
+    /* An earlier version's list that is in here and may not have been erased yet: how many lines of
+       it, and a sum of them. Nothing once it is erased. */
+    uint16_t taken, spare;
+    uint32_t sum;
     drain_line_t line[DRAIN_MOST];      /* oldest first */
 } drain_t;
 
@@ -71,9 +75,11 @@ typedef struct {
 bool drain_open(drain_t *d, size_t len);
 /* The lines noted while the kept list could not be read go after it */
 void drain_append(drain_t *kept, const drain_t *since);
-/* The list an earlier version kept under its own name, which may have been written again since a
-   return to it: put after kept, unless kept holds it already (a save cut short leaves it in both). */
+/* The list an earlier version keeps under its own name, put after kept: all of it, or, when a save
+   was cut short before it could be erased, only what has been added to it since. */
 void drain_take(drain_t *kept, const drain_t *theirs);
+/* That list is erased. True when kept still said otherwise, and so is to be written again. */
+bool drain_erased(drain_t *kept);
 /* The bytes of it worth keeping */
 static inline size_t drain_len(const drain_t *d) { return offsetof(drain_t, line) + d->n * sizeof d->line[0]; }
 /* One look. True when a line was added: the list is to be kept. */

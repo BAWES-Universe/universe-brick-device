@@ -278,7 +278,7 @@ static void rates(void)
     len = old_list(&was);
     CHECK(!drain_open(&was, len - 1) && was.n == 0);
 
-    /* an earlier version's list is taken in once */
+    /* an earlier version's list is taken in */
     static drain_t mine, theirs;
     drain_open(&mine, 0);
     drain_open(&theirs, 0);
@@ -288,17 +288,33 @@ static void rates(void)
     theirs.line[1] = (drain_line_t){ .at = 8, .percent = 79, .rate = DRAIN_NO_RATE };
     drain_take(&mine, &theirs);
     CHECK(mine.n == 3 && mine.line[0].rate == 50 && mine.line[1].at == 7 && mine.line[2].at == 8);
-    drain_take(&mine, &theirs);             /* it could not be erased: not a second time */
+    drain_take(&mine, &theirs);             /* a save cut short before the erasing: not twice */
     CHECK(mine.n == 3);
-    mine.line[mine.n++] = (drain_line_t){ .at = 9 };
-    drain_take(&mine, &theirs);             /* nor with newer lines behind it */
-    CHECK(mine.n == 4);
-    theirs.line[1].percent = 78;            /* written again since: taken */
+    theirs.line[theirs.n++] = (drain_line_t){ .at = 9 };
+    drain_take(&mine, &theirs);             /* written to again before it was erased: what is new */
+    CHECK(mine.n == 4 && mine.line[3].at == 9);
+    CHECK(drain_erased(&mine) && !drain_erased(&mine));
+    theirs.n = 1;                           /* after a return to it: a line just like one already here */
     drain_take(&mine, &theirs);
-    CHECK(mine.n == 6 && mine.line[5].percent == 78);
+    CHECK(mine.n == 5 && mine.line[4].at == 7);
     theirs.n = 0;
     drain_take(&mine, &theirs);
-    CHECK(mine.n == 6);
+    CHECK(mine.n == 5 && !mine.taken);
+
+    /* the same cut short with a full list, which has since dropped a line for a new one */
+    len = old_list(&was);
+    drain_open(&was, len);
+    drain_open(&mine, 0);
+    drain_take(&mine, &was);
+    const drain_line_t newer = { .at = 5000, .percent = 33, .rate = 70 };
+    static drain_t since;
+    drain_open(&since, 0);
+    since.n = 1, since.line[0] = newer;
+    drain_append(&mine, &since);
+    memcpy(&back, &mine, drain_len(&mine));
+    CHECK(drain_open(&back, drain_len(&mine)));
+    drain_take(&back, &was);
+    CHECK(back.n == DRAIN_MOST && back.line[DRAIN_MOST - 1].at == 5000 && back.line[0].at == 1001);
 }
 
 int main(void)

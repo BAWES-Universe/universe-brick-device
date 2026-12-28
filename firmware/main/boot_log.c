@@ -38,7 +38,6 @@ static restarts_t s_list;
 static drain_t *s_drain;            /* in PSRAM; NULL when there was no room */
 static drain_run_t s_run;
 static bool s_drain_read;           /* the kept history is in s_drain, or there is none */
-static bool s_old_taken;            /* and an earlier version's lines too: theirs to be erased */
 
 static uint32_t checked(uint16_t value) { return value | (uint32_t)(uint16_t)~value << 16; }
 static bool reads(uint32_t word) { return (uint16_t)word == (uint16_t)~(word >> 16); }
@@ -63,7 +62,6 @@ static void drain_load(nvs_handle_t h)
     drain_t *theirs = heap_caps_calloc(1, sizeof *theirs, MALLOC_CAP_SPIRAM);
     if (kept && theirs && list_read(h, KEY_BATTERY, kept) && list_read(h, KEY_BATTERY_OLD, theirs)) {
         drain_take(kept, theirs);
-        s_old_taken = theirs->n > 0;
         drain_append(kept, s_drain);
         memcpy(s_drain, kept, sizeof *kept);
         s_drain_read = true;
@@ -152,11 +150,15 @@ void boot_log_battery(const drain_in_t *in)
         drain_load(h);
         err = s_drain_read ? nvs_set_blob(h, KEY_BATTERY, s_drain, drain_len(s_drain)) : ESP_FAIL;
         if (err == ESP_OK) err = nvs_commit(h);
-        if (err == ESP_OK && s_old_taken) {     /* only once they are kept here */
+        /* An earlier version's lines are kept here now, and the list says which: erased only after that,
+           and the list written once more to say it is gone */
+        if (err == ESP_OK && s_drain->taken) {
             err = nvs_erase_key(h, KEY_BATTERY_OLD);
             if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
             if (err == ESP_OK) err = nvs_commit(h);
-            if (err == ESP_OK) s_old_taken = false;
+            if (err == ESP_OK && drain_erased(s_drain))
+                err = nvs_set_blob(h, KEY_BATTERY, s_drain, drain_len(s_drain));
+            if (err == ESP_OK) err = nvs_commit(h);
         }
         nvs_close(h);
     }
