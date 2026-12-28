@@ -39,6 +39,7 @@ static drain_t *s_drain;            /* in PSRAM; NULL when there was no room */
 static drain_run_t s_run;
 static bool s_drain_read;           /* the kept history is in s_drain, or there is none */
 static drain_t *s_older;            /* in PSRAM: the list an earlier version keeps, if there is one */
+static bool s_older_read;           /* it is in s_older, or there is none */
 
 static uint32_t checked(uint16_t value) { return value | (uint32_t)(uint16_t)~value << 16; }
 static bool reads(uint32_t word) { return (uint16_t)word == (uint16_t)~(word >> 16); }
@@ -49,32 +50,43 @@ static bool settled(esp_err_t err)
     return err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND || err == ESP_ERR_NVS_INVALID_LENGTH;
 }
 
+/* The list an earlier version keeps is only read and shown. A read that fails is asked again. */
+static void older_load(nvs_handle_t h)
+{
+    if (s_older_read) return;
+    drain_t *theirs = heap_caps_calloc(1, sizeof *theirs, MALLOC_CAP_SPIRAM);
+    if (!theirs) return;
+    size_t len = sizeof *theirs;
+    const esp_err_t err = nvs_get_blob(h, KEY_BATTERY_OLD, theirs, &len);
+    if (settled(err)) {
+        drain_open(theirs, err == ESP_OK ? len : 0);
+        s_older_read = true;
+        if (theirs->n) {                    /* said as well: it may have run again */
+            s_older = theirs;
+            return;
+        }
+    }
+    heap_caps_free(theirs);
+}
+
 /* The kept history goes in front of what has been noted since the start. Until it has been read nothing
    is written over it. */
 static void drain_load(nvs_handle_t h)
 {
+    older_load(h);
     if (!s_drain || s_drain_read) return;
     drain_t *kept = heap_caps_calloc(1, sizeof *kept, MALLOC_CAP_SPIRAM);
-    drain_t *theirs = heap_caps_calloc(1, sizeof *theirs, MALLOC_CAP_SPIRAM);
-    if (kept && theirs) {
-        size_t len = sizeof *kept, their_len = sizeof *theirs;
-        const esp_err_t err = nvs_get_blob(h, KEY_BATTERY, kept, &len);
-        const esp_err_t their_err = nvs_get_blob(h, KEY_BATTERY_OLD, theirs, &their_len);
-        const bool first = err == ESP_ERR_NVS_NOT_FOUND;        /* no list of this version yet */
-        if (settled(err) && (!first || settled(their_err))) {
-            drain_open(kept, err == ESP_OK ? len : 0);
-            drain_open(theirs, their_err == ESP_OK ? their_len : 0);
-            if (first) drain_append(kept, theirs);    /* this one begins from that one */
-            drain_append(kept, s_drain);
-            memcpy(s_drain, kept, sizeof *kept);
-            s_drain_read = true;
-            if (theirs->n) {                          /* said as well: it may have run again */
-                s_older = theirs;
-                theirs = NULL;
-            }
-        }
+    if (!kept) return;
+    size_t len = sizeof *kept;
+    const esp_err_t err = nvs_get_blob(h, KEY_BATTERY, kept, &len);
+    const bool first = err == ESP_ERR_NVS_NOT_FOUND;        /* no list of this version yet */
+    if (settled(err) && (!first || s_older_read)) {
+        drain_open(kept, err == ESP_OK ? len : 0);
+        if (first && s_older) drain_append(kept, s_older);  /* this one begins from that one */
+        drain_append(kept, s_drain);
+        memcpy(s_drain, kept, sizeof *kept);
+        s_drain_read = true;
     }
-    heap_caps_free(theirs);
     heap_caps_free(kept);
 }
 
@@ -177,6 +189,11 @@ static void battery_say(const drain_t *d)
 void boot_log_say(void)
 {
     char line[160];
+    nvs_handle_t h;
+    if (!s_older_read && nvs_open(NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        older_load(h);
+        nvs_close(h);
+    }
     for (int i = 0; i < s_list.n; i++) {
         const restart_t *r = &s_list.at[i];
         restart_line(r, line, sizeof line);
